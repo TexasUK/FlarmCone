@@ -93,7 +93,7 @@ static void push(int x, int y, int w, int h, const uint8_t *px) {
     }
     t.base.tx_buffer = px;
     t.base.length = n * 8;
-    spi_device_polling_transmit(dev, (spi_transaction_t *)&t);
+    spi_device_transmit(dev, (spi_transaction_t *)&t);  // sleeps while DMA works, so the core stays free
     px += n;
     left -= n;
   }

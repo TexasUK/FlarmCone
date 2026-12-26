@@ -1,11 +1,12 @@
 // FLARM cone display: TEST FIRMWARE with simulated traffic. Not for use in flight.
-// BOOT button: skip to the next scene.
+// BOOT button: skip to the next scene. Swipe sideways: change between the cone and the compass.
 #include <Arduino.h>
 #include <lvgl.h>
 #include "cone.h"
 #include "flarm.h"
 #include "panel.h"
 #include "sim.h"
+#include "touch.h"
 #include "traffic.h"
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
@@ -14,11 +15,22 @@ static const int BOOT_BTN = 0;
 static const uint32_t DATA_TIMEOUT_MS = 3500;  // PFLAU arrives every second, 1.8 s at most
 static const uint32_t GPS_GRACE_MS = 5000;
 
-static lv_img_dsc_t coneFull, coneDim;
+static const uint32_t ALARM_HOLD_MS = 5000;     // stay on the cone this long after an alarm or fault
+static const float MIN_TRACK_KT = 8;            // slower than this, GPS track is mostly noise
+// Units on the compass screen
+static const float SPEED_PER_KT = 1.0f, ALT_PER_M = 3.28084f;
+static const char *SPEED_LABEL = "GROUND SPEED  kt", *ALT_LABEL = "GPS ALTITUDE  ft";
+
+static lv_img_dsc_t coneFull, coneDim, drum;
 static lv_obj_t *view;
 static FlarmParser parser;
 static Sim sim;
 static Traffic traffic;
+static Swipe swipe;
+static int page = 0;                              // screen the pilot chose: 0 cone, 1 compass
+static float speedKt = 0, altM = 0, shownKt = 0, shownAlt = 0;
+static uint32_t speedAt = 0, altAt = 0, coneUntil = 0;
+static bool fresh(uint32_t at) { return at && millis() - at < 5000; }
 static const int SHOW_MAX = 8;                    // more than this is clutter on a 44 mm screen
 static const float SHOW_RANGE = 5000;             // metres
 
@@ -31,7 +43,8 @@ static float sb, sd, sv;                          // what is drawn: bearing, dis
 static bool overhead = false;
 static bool inCone = false, readoutLow = true;
 static uint32_t frames = 0;
-static uint32_t sendUs = 0, frameUs = 0;          // time spent sending pixels, and in LVGL altogether
+static volatile uint32_t sendUs = 0;              // time the second core spends sending pixels
+static uint32_t frameUs = 0;                      // time per frame on this core, including any waiting
 static uint8_t *shot = nullptr;                   // screen copy for the USB capture command
 static volatile bool shooting = false;
 
@@ -39,6 +52,35 @@ static const uint32_t LEVEL[4] = {0xb9c4c8, 0xffe14a, 0xff9a1f, 0xff3b30};
 
 // ---------- drawing helpers ----------
 static lv_draw_ctx_t *ctx;
+
+// Copies a full-screen picture straight into LVGL's buffer, which is much faster than lv_draw_img.
+static void background(const lv_img_dsc_t &img) {
+  const lv_area_t *c = ctx->clip_area, *b = ctx->buf_area;
+  const int stride = lv_area_get_width(b), n = lv_area_get_width(c) * 2;
+  for (int y = c->y1; y <= c->y2; y++)
+    memcpy((lv_color_t *)ctx->buf + (y - b->y1) * stride + (c->x1 - b->x1), img.data + (y * SZ + c->x1) * 2, n);
+}
+// The full outer alarm ring, drawn row by row with soft edges. LVGL's arc is slow at this size.
+static void alarmRing(uint32_t col) {
+  const float RO = 232, RI = 220;
+  const lv_color_t full = lv_color_hex(col);
+  const lv_area_t *c = ctx->clip_area, *b = ctx->buf_area;
+  const int stride = lv_area_get_width(b);
+  for (int y = c->y1; y <= c->y2; y++) {
+    lv_color_t *row = (lv_color_t *)ctx->buf + (y - b->y1) * stride - b->x1;
+    float dy = y - CC, o2 = (RO + 1) * (RO + 1) - dy * dy, i2 = (RI - 1) * (RI - 1) - dy * dy;
+    if (o2 <= 0) continue;
+    int out = (int)sqrtf(o2), in = i2 > 0 ? (int)sqrtf(i2) : -1;
+    for (int dx = max(in, 0); dx <= out; dx++) {
+      float r = sqrtf((dx + 0.5f) * (dx + 0.5f) + dy * dy);
+      float a = min(constrain(RO - r + 0.5f, 0.0f, 1.0f), constrain(r - RI + 0.5f, 0.0f, 1.0f));
+      if (a <= 0) continue;
+      const int xs[2] = {233 + dx, 232 - dx};
+      for (int x : xs)
+        if (x >= c->x1 && x <= c->x2) row[x] = a >= 1 ? full : lv_color_mix(full, row[x], (uint8_t)(a * 255));
+    }
+  }
+}
 
 static void text(const char *s, float cy, const lv_font_t *f, uint32_t col, float cx = CC) {
   lv_draw_label_dsc_t d;
@@ -156,18 +198,76 @@ static Mode mode() {
   return inCone ? AHEAD : OUTSIDE;
 }
 
+// Decided once per frame. LVGL draws in bands, so deciding while drawing could split a frame in two.
+static Mode shownMode = LOST;
+static bool flash = false, showCompass = false;
+
+static bool trackUsable() { return traffic.track.ok() && fresh(speedAt) && speedKt >= MIN_TRACK_KT; }
+static uint32_t shade(uint32_t col, float k) {  // fades a colour towards the drum's dark edge
+  Rgb c = mix(hex(0x07161e), hex(col), k);
+  return (uint32_t)c.r << 16 | (uint32_t)c.g << 8 | (uint32_t)c.b;
+}
+// Ticks and labels on a drum of radius r, seen from the front. top = where the ticks hang from.
+static void tape(float r, float maxDeg, float top, float tick, float labelY, bool big) {
+  const float trk = traffic.track.shown;
+  for (int deg = 0; deg < 360; deg += 5) {
+    if (!big && deg % 10) continue;
+    float off = wrap180(deg - trk);
+    if (fabsf(off) > maxDeg) continue;
+    float x = CC + r * sinf(off * DEG_TO_RAD), k = big ? cosf(off * DEG_TO_RAD) : 1;
+    line(x, top, x, top + tick * (deg % 30 == 0 ? 1 : deg % 10 == 0 ? 0.75f : 0.45f), deg % 30 == 0 ? 4 : 2, shade(0xdcebf0, k));
+    if (deg % 30 || fabsf(off) > maxDeg - (big ? 12 : 7)) continue;
+    char s[8];
+    if (deg % 90 == 0) snprintf(s, sizeof(s), "%c", "NESW"[deg / 90]);
+    else snprintf(s, sizeof(s), "%d", deg);
+    text(s, labelY, !big ? &lv_font_montserrat_20 : deg % 90 ? &lv_font_montserrat_28 : &lv_font_montserrat_44, shade(deg % 90 ? 0xffffff : 0xffe14a, k), x);
+  }
+}
+static void smallTape() {
+  if (!trackUsable()) return;
+  box(CC - 114, 364, CC + 114, 412, 12, 0x04121a, LV_OPA_90, 2, 0x3f93b3);
+  tape(146, 46, 369, 12, 396, false);
+  tri(CC, 378, CC - 9, 362, CC + 9, 362, 0xffffff);
+}
+static void drawCompass() {
+  char s[16];
+  background(drum);
+  text(SPEED_LABEL, 62, &lv_font_montserrat_20, 0xb9c4c8);
+  if (fresh(speedAt)) snprintf(s, sizeof(s), "%d", (int)lroundf(shownKt * SPEED_PER_KT));
+  else strcpy(s, "---");
+  text(s, 106, &lv_font_montserrat_48, 0xffffff);
+
+  const bool ok = trackUsable();
+  if (ok) tape(DRUM_R, 74, DRUM_TOP + 4, 34, 233, true);
+  tri(CC, DRUM_TOP + 14, CC - 16, DRUM_TOP - 14, CC + 16, DRUM_TOP - 14, 0xff9a1f);
+  box(CC - 92, 284, CC + 92, 330, 12, 0x04121a, LV_OPA_COVER, 2, 0x3f93b3);
+  if (ok) snprintf(s, sizeof(s), "TRK %03d\xC2\xB0", ((int)lroundf(traffic.track.shown) + 360) % 360);
+  else strcpy(s, "TRK ---");
+  text(s, 308, &lv_font_montserrat_28, 0xffffff);
+
+  if (fresh(altAt)) snprintf(s, sizeof(s), "%d", (int)lroundf(shownAlt * ALT_PER_M / 10) * 10);
+  else strcpy(s, "---");
+  text(s, 366, &lv_font_montserrat_48, 0xffffff);
+  text(ALT_LABEL, 408, &lv_font_montserrat_20, 0xb9c4c8);
+}
+// Decide what this frame shows. An alarm or a fault always wins over the chosen screen.
+static void prepareFrame(uint32_t now) {
+  shownMode = mode();
+  flash = now % 700 < 420;
+  if (shownMode != CLEAR || !fix.gps) coneUntil = now + ALARM_HOLD_MS;
+  showCompass = page == 1 && (int32_t)(now - coneUntil) >= 0;
+}
+
 static void drawView(lv_event_t *e) {
   ctx = lv_event_get_draw_ctx(e);
-  const Mode m = mode();
-  lv_draw_img_dsc_t id;
-  lv_draw_img_dsc_init(&id);
-  lv_area_t full = {0, 0, SZ - 1, SZ - 1};
-  lv_draw_img(ctx, &id, &full, m == CLEAR || m == AHEAD ? &coneFull : &coneDim);
+  const Mode m = shownMode;
+  if (showCompass) drawCompass();
+  else background(m == CLEAR || m == AHEAD ? coneFull : coneDim);
 
   text("SIM", 25, &lv_font_montserrat_20, 0xffffff);  // simulated traffic must never pass for real
+  if (showCompass) return;
   char s[24];
   const uint32_t col = LEVEL[fix.level];
-  const bool flash = millis() % 700 < 420;
   distText(s, sizeof(s), sd);
 
   if (m == LOST || m == NO_GPS) {
@@ -187,11 +287,12 @@ static void drawView(lv_event_t *e) {
     // PFLAU repeats one of them; draw it only if it wasn't in the list above
     if (fix.hasBearing && fix.hasDist && !(all && traffic.has(fix.id))) drawNearby(sb, sd, sv);
     // Never say "No alarm" while FLARM is without GPS: it cannot warn then.
-    if (fix.gps) text("No alarm", CC + 112, &lv_font_montserrat_28, 0xdcebf0);
+    if (fix.gps) smallTape();
+    if (fix.gps) text("No alarm", CC + 104, &lv_font_montserrat_28, 0xdcebf0);
     else text("GPS lost", CC + 112, &lv_font_montserrat_28, LEVEL[2]);
     return;
   }
-  if (fix.level == 3) arc(232, 0, 360, 12, flash ? col : 0x5a0f0b);
+  if (fix.level == 3) alarmRing(flash ? col : 0x5a0f0b);
 
   if (m == MESSAGE) {
     text(fix.type == 3 ? "Obstacle" : fix.type >= 0x10 ? "Alert zone" : "Traffic", CC - 50, &lv_font_montserrat_44, col);
@@ -241,6 +342,7 @@ static void updateShown() {
   sd = target.dist();
   sv = target.s[2];
 }
+static void ease(float &shown, float want, float k, bool jump) { shown = jump ? want : shown + (want - shown) * k; }
 static void onFix(const Pflau &p) {
   // Storing the target north-referenced lets it stay put on the ground while the own aircraft turns.
   bool north = traffic.track.ok() && p.hasBearing;
@@ -262,6 +364,11 @@ static void smooth() {
   float k = 1 - expf(-dt / TAU);
   last = now;
   traffic.step(k);
+  const float slow = 1 - expf(-dt / 0.5f);
+  static bool had = false;                        // first value, or first after a gap: show it at once
+  ease(shownKt, speedKt, slow, !had);
+  ease(shownAlt, altM, slow, !had || fabsf(altM - shownAlt) > 100);
+  had = fresh(speedAt) && fresh(altAt);
   target.step(k);
   updateShown();
   inCone = fabsf(sb) <= (inCone ? CONE_DEG + 4 : CONE_DEG);
@@ -269,15 +376,27 @@ static void smooth() {
 }
 
 // ---------- LVGL plumbing ----------
+// Pixels are sent by a task on the other core, so the next band can be drawn meanwhile.
+struct Band { lv_disp_drv_t *drv; lv_area_t a; const uint8_t *px; };
+static QueueHandle_t bands;
+
+static void sender(void *) {
+  Band b;
+  for (;;) {
+    xQueueReceive(bands, &b, portMAX_DELAY);
+    uint32_t t = micros();
+    panel::push(b.a.x1, b.a.y1, lv_area_get_width(&b.a), lv_area_get_height(&b.a), b.px);
+    sendUs += micros() - t;
+    lv_disp_flush_ready(b.drv);
+  }
+}
 static void flush(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *px) {
-  uint32_t t = micros();
-  panel::push(a->x1, a->y1, a->x2 - a->x1 + 1, a->y2 - a->y1 + 1, (const uint8_t *)px);
-  sendUs += micros() - t;
   if (shooting)
     for (int y = a->y1; y <= a->y2; y++)
       memcpy(shot + (y * SZ + a->x1) * 2, px + (y - a->y1) * (a->x2 - a->x1 + 1), (a->x2 - a->x1 + 1) * 2);
   if (lv_disp_flush_is_last(d)) frames++;
-  lv_disp_flush_ready(d);
+  Band b = {d, *a, (const uint8_t *)px};
+  xQueueSend(bands, &b, portMAX_DELAY);
 }
 static void rounder(lv_disp_drv_t *, lv_area_t *a) {  // the panel needs even start, odd end
   a->x1 &= ~1; a->y1 &= ~1;
@@ -310,7 +429,7 @@ static void capture() {
   int c = traffic.nearest(a, SHOW_MAX, SHOW_RANGE);
   static const char *M[] = {"LOST", "NO_GPS", "CLEAR", "MESSAGE", "AHEAD", "OUTSIDE", "PASSING"};
   Serial.setTxTimeoutMs(1000);
-  Serial.printf("\n# SHOT %s level %d fix %.0f %.0f %.0f shown %.1f %.0f %.0f |", M[mode()], fix.level, fix.bearing, fix.dist, fix.vert, sb, sd, sv);
+  Serial.printf("\n# SHOT page %d %s level %d fix %.0f %.0f %.0f shown %.1f %.0f %.0f |", showCompass, M[mode()], fix.level, fix.bearing, fix.dist, fix.vert, sb, sd, sv);
   for (int i = 0; i < c; i++) Serial.printf(" %s %.0f %.0f %.0f", a[i]->id + 5, traffic.bearing(*a[i]), a[i]->m.dist(), a[i]->m.s[2]);
   Serial.println();
   for (size_t i = 0; i < SZ * SZ * 2;) {
@@ -327,7 +446,8 @@ static void telemetry() {
   sim.other(0, n, e, h);
   float want = atan2f(e, n) * RAD_TO_DEG - tr, got = NAN;
   for (auto &a : traffic.list) if (a.used && !strcmp(a.id, "DD0001")) got = traffic.bearing(a);
-  Serial.printf("# T %d %.2f mode %d lvl %d threat %.1f %.0f %.0f shown %.1f %.0f %.0f near %.2f\n", sim.current(), t, mode(), fix.level, q.b, q.d, q.v, sb, sd, sv, wrap180(got - want));
+  Serial.printf("# T %d %.2f mode %d lvl %d threat %.1f %.0f %.0f shown %.1f %.0f %.0f near %.2f compass %d trk %.1f %.1f kt %.0f %.0f alt %.0f %.0f\n", sim.current(), t, mode(), fix.level, q.b, q.d, q.v, sb, sd, sv, wrap180(got - want),
+                showCompass, wrap180(tr), traffic.track.shown, sim.speed(t), shownKt, sim.altitude(t), shownAlt);
 }
 static void commands() {
   static char b[24];
@@ -340,6 +460,7 @@ static void commands() {
     int scene; float sec;
     if (b[0] == 's') capture();
     else if (b[0] == 't') telemetry();
+    else if (sscanf(b, "p %d", &scene) == 1) page = scene == 1;
     else if (sscanf(b, "g %d %f", &scene, &sec) == 2 && scene >= 0 && scene < Sim::COUNT) sim.start(scene, sec);
   }
 }
@@ -351,16 +472,19 @@ void setup() {
   delay(300);
   if (!panel::begin()) halt("display did not start");
   if (!psramFound()) halt("no PSRAM");
-  if (!renderCone(coneFull, 1.0f) || !renderCone(coneDim, 0.28f)) halt("out of PSRAM");
+  if (!renderCone(coneFull, 1.0f) || !renderCone(coneDim, 0.28f) || !renderDrum(drum)) halt("out of PSRAM");
 
   lv_init();
   static lv_disp_draw_buf_t db;
   static lv_disp_drv_t drv;
   const size_t n = SZ * 60;
   lv_color_t *buf = (lv_color_t *)heap_caps_malloc(n * sizeof(lv_color_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-  if (!buf) halt("out of internal RAM");
+  lv_color_t *buf2 = (lv_color_t *)heap_caps_malloc(n * sizeof(lv_color_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  if (!buf || !buf2) halt("out of internal RAM");
   colourBars((uint16_t *)buf);
-  lv_disp_draw_buf_init(&db, buf, nullptr, n);
+  bands = xQueueCreate(2, sizeof(Band));
+  xTaskCreatePinnedToCore(sender, "sender", 4096, nullptr, 2, nullptr, 0);
+  lv_disp_draw_buf_init(&db, buf, buf2, n);
   lv_disp_drv_init(&drv);
   drv.hor_res = drv.ver_res = SZ;
   drv.flush_cb = flush;
@@ -372,6 +496,7 @@ void setup() {
   lv_obj_remove_style_all(view);
   lv_obj_set_size(view, SZ, SZ);
   lv_obj_add_event_cb(view, drawView, LV_EVENT_DRAW_MAIN, nullptr);
+  Serial.println(swipe.begin() ? "# touch ready" : "# no touch controller: swiping is off");
   sim.begin();
   Serial.println("# ready");
 }
@@ -386,24 +511,41 @@ void loop() {
   wasDown = down;
 
   commands();
+  if (sim.wantPage >= 0) { page = sim.wantPage; sim.wantPage = -1; }
+  if (swipe.poll() && (shownMode == CLEAR && (int32_t)(now - coneUntil) >= 0)) {  // ignored while an alarm holds the cone
+    page = !page;
+    Serial.printf("# swipe: page %d\n", page);
+  }
   sim.run([](char c) {
     switch (parser.feed(c)) {
       case GOT_PFLAU: onFix(parser.alarm); break;
       case GOT_PFLAA: traffic.report(parser.traffic); break;
-      case GOT_TRACK: traffic.track.report(parser.track); break;
+      case GOT_GPRMC:
+        speedKt = parser.speed;
+        speedAt = millis();
+        if (parser.hasTrack) traffic.track.report(parser.track);
+        break;
+      case GOT_ALT: altM = parser.altitude; altAt = millis(); break;
       case NONE: break;
     }
   });
 
-  if (now - lastDraw >= 33) { lastDraw = now; smooth(); lv_obj_invalidate(view); }
-  uint32_t t = micros();
+  if (now - lastDraw >= 16) {
+    lastDraw = now;
+    uint32_t t = micros();
+    smooth();
+    prepareFrame(now);
+    lv_obj_invalidate(view);
+    lv_refr_now(nullptr);
+    frameUs += micros() - t;
+  }
   lv_timer_handler();
-  frameUs += micros() - t;
   if (now - lastStat >= 5000) {
-    Serial.printf("# %.1f fps, draw %.1f ms, send %.1f ms, free RAM %u, free PSRAM %u\n", frames * 1000.0f / (now - lastStat),
-                  (frameUs - sendUs) / 1000.0f / max(frames, (uint32_t)1), sendUs / 1000.0f / max(frames, (uint32_t)1), ESP.getFreeHeap(), ESP.getFreePsram());
-    frames = sendUs = frameUs = 0;
+    Serial.printf("# %.1f fps, frame %.1f ms, send %.1f ms, free RAM %u, free PSRAM %u\n", frames * 1000.0f / (now - lastStat),
+                  frameUs / 1000.0f / max(frames, (uint32_t)1), sendUs / 1000.0f / max(frames, (uint32_t)1), ESP.getFreeHeap(), ESP.getFreePsram());
+    frames = frameUs = 0;
+    sendUs = 0;
     lastStat = now;
   }
-  delay(2);
+  delay(1);
 }

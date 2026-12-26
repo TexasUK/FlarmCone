@@ -1,27 +1,33 @@
 // Looping demo of every situation, sent once a second in the order a FLARM unit uses:
-// GPRMC, PFLAA..., PFLAU. The display code cannot tell it from the real thing.
+// GPRMC, GPGGA, PFLAA..., PFLAU. The display code cannot tell it from the real thing.
 #pragma once
 #include <Arduino.h>
 
 class Sim {
  public:
-  enum Scene { GLIDE, HEAD_ON, CROSSING, FROM_LEFT, OVERTAKING, THERMAL, OBSTACLE, UNKNOWN_DIR, ZONE, GPS_LOST, DATA_LOST, COUNT };
+  enum Scene { GLIDE, COMPASS, HEAD_ON, CROSSING, FROM_LEFT, OVERTAKING, THERMAL, OBSTACLE, UNKNOWN_DIR, ZONE, GPS_LOST, DATA_LOST, COUNT };
   struct State { float b, d, v; int level; };  // bearing from own track, distance, height
 
   const char *name() const {
-    static const char *N[COUNT] = {"normal glide", "head-on, passes over the top", "crossing from right", "from left and below", "overtaking from behind",
+    static const char *N[COUNT] = {"normal glide", "compass screen", "head-on, passes over the top", "crossing from right", "from left and below", "overtaking from behind",
                                    "turning in a thermal", "obstacle", "traffic, direction unknown", "alert zone", "GPS lost", "data lost"};
     return N[scene];
   }
+  int wantPage = -1;  // screen the demo asks for at the start of some scenes: 0 cone, 1 compass
   int current() const { return scene; }
   float time() const { return (millis() - t0) / 1000.0f; }
   void begin() { start(GLIDE); }
   void next() { start((scene + 1) % COUNT); }
   void start(int i, float sec = 0) {
-    base = track(time());              // keep the own track continuous from scene to scene
+    base = track(time());              // keep own track and altitude continuous from scene to scene
+    altBase = altitude(time());
     scene = i;
     t0 = millis() - (uint32_t)(sec * 1000);
     base -= track(sec) - base;
+    climb = (1000 - altBase) / 24;     // the thermal takes you back to 1000 m
+    altBase -= altitude(sec) - altBase;
+    if (i == COMPASS) wantPage = 1;
+    if (i == GLIDE || i == CROSSING) wantPage = 0;
     world = base + 170;
     Serial.printf("# scene: %s\n", name());
   }
@@ -29,8 +35,20 @@ class Sim {
   // Own ground track. The turns are what make bearings swing.
   float track(float t) const {
     if (scene == GLIDE) return base + max(0.0f, t - 9) * 5;
+    if (scene == COMPASS) return base + 35 * sinf(t * TWO_PI / 16);
     if (scene == THERMAL) return base + t * 10;
     return base;
+  }
+  float altitude(float t) const {  // metres
+    if (scene == HEAD_ON) return altBase - constrain(t - 15, 0.0f, 11.0f) * 7.5f;
+    if (scene == THERMAL) return altBase + climb * t;
+    return altBase - 0.8f * t;
+  }
+  float speed(float t) const {     // knots over the ground
+    float dive = (t - 22) / 4;
+    if (scene == HEAD_ON) return 54 + 25 * expf(-dive * dive);
+    if (scene == THERMAL) return 48;
+    return 54 + 6 * sinf(t * TWO_PI / 16);
   }
 
   // The threat at time t into the scene. s = seconds to closest approach.
@@ -66,7 +84,7 @@ class Sim {
 
   // Calls emit(char) for every character of a new set of sentences.
   template <class F> void run(F emit) {
-    static const uint8_t LEN[COUNT] = {17, 30, 29, 29, 30, 24, 12, 8, 8, 10, 8};
+    static const uint8_t LEN[COUNT] = {17, 16, 30, 29, 29, 30, 24, 12, 8, 8, 10, 8};
     if (time() > LEN[scene]) next();
     uint32_t now = millis();
     if (now - last < 1000) return;
@@ -81,7 +99,9 @@ class Sim {
       return;
     }
     const float tr = track(t), shownTr = fmodf(fmodf(tr, 360) + 360, 360);
-    snprintf(b, sizeof(b), "GPRMC,120000.00,A,,,,,54.0,%.1f,261226,,,A", shownTr);
+    snprintf(b, sizeof(b), "GPRMC,120000.00,A,,,,,%.1f,%.1f,261226,,,A", speed(t), shownTr);
+    send(b, emit);
+    snprintf(b, sizeof(b), "GPGGA,120000.00,,,,,1,09,1.0,%.1f,M,47.0,M,,", altitude(t));
     send(b, emit);
     float n, e, h;
     for (int i = 0; i < 5; i++) {
@@ -115,7 +135,7 @@ class Sim {
  private:
   int scene = GLIDE;
   uint32_t t0 = 0, last = 0;
-  float base = 40, world = 0;
+  float base = 40, world = 0, altBase = 1000, climb = 0;
 
   static void xy(float right, float fwd, State &r) {
     r.b = atan2f(right, fwd) * RAD_TO_DEG;

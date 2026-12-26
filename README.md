@@ -20,9 +20,25 @@ You look along the axis of a cone, with your direction of flight over the ground
 
 "No alarm" does not mean that nobody is near. Aircraft without a known direction are not drawn on that screen, and FLARM only sees suitably equipped aircraft.
 
+## Compass
+
+![Compass views captured from the device](screens/compass.png)
+
+- **Small tape:** at the bottom of the cone screen when there is no alarm.
+- **Compass screen:** swipe sideways to switch between it and the cone. It shows ground speed above a large tape, with your track and GPS altitude below.
+- **An alarm or fault always switches to the cone.** The compass comes back five seconds after it clears, and swiping is ignored until then.
+
+These come from GPS, so they are not what your panel instruments show:
+
+- **TRK** is your true track over the ground, not a magnetic heading. It is hidden below 8 knots, where it is mostly noise.
+- **Ground speed** is not airspeed. Never use it to judge your margin above the stall.
+- **GPS altitude** will not match an altimeter.
+
+Units are knots and feet. Change them with the constants near the top of `src/main.cpp`.
+
 ## The demo
 
-The firmware loops through 11 scenes in about 3½ minutes: normal glide, head-on passing over the top, crossing from the right, from the left and below, overtaking from behind, turning in a thermal, obstacle, traffic with unknown direction, alert zone, GPS lost and data lost. The BOOT button skips to the next scene.
+The firmware loops through 12 scenes in just under 4 minutes: normal glide, compass screen, head-on passing over the top, crossing from the right, from the left and below, overtaking from behind, turning in a thermal, obstacle, traffic with unknown direction, alert zone, GPS lost and data lost. The BOOT button skips to the next scene. The demo changes screens by itself at the start of some scenes.
 
 ![Head-on sequence](screens/demo-head-on-pass.png)
 
@@ -46,12 +62,15 @@ Loading this replaces whatever firmware is on the board, so back that up first i
 | File | Purpose |
 |---|---|
 | `src/main.cpp` | Screens, drawing and main loop |
-| `src/cone.h` | Renders the shaded cone once at start-up |
-| `src/flarm.h` | Parses `PFLAU`, `PFLAA` and `GPRMC`, with checksum checks |
+| `src/cone.h` | Renders the shaded cone and compass drum once at start-up |
+| `src/flarm.h` | Parses `PFLAU`, `PFLAA`, `GPRMC` and `GPGGA`, with checksum checks |
 | `src/motion.h` | Predicts positions between FLARM's once-a-second updates |
 | `src/traffic.h` | Keeps the list of nearby aircraft |
 | `src/sim.h` | Simulated scenes, produced as FLARM sentences |
+| `src/touch.h` | Detects swipes on the touch controller (CST9217) |
 | `src/panel.h` | Display driver (CO5300 over QSPI at 40 MHz) |
+
+One processor core draws while the other sends the previous part of the picture to the screen.
 
 The simulator feeds the same parser that live data would use. Only drawn positions are predicted. Alarm levels always come from FLARM.
 
@@ -61,7 +80,8 @@ Send these as text lines at 115200 baud:
 
 | Command | Effect |
 |---|---|
-| `g <scene> <seconds>` | Jump to a moment in a scene, e.g. `g 1 20` |
+| `g <scene> <seconds>` | Jump to a moment in a scene, e.g. `g 2 20` |
+| `p <0 or 1>` | Show the cone (0) or the compass (1) |
 | `t` | Print the true and the drawn position of the threat |
 | `s` | Send the current screen as raw big-endian RGB565, after a `# SHOT` line |
 
@@ -77,7 +97,7 @@ Frame rate and timing are printed every five seconds.
 
 ## Known limits
 
-- About 15 to 21 frames per second.
+- About 26 to 39 frames per second, slowest while a close alarm is showing.
 - When a turn starts or stops, bearings can be a few degrees out for about a second.
 - Readability in direct sunlight has not been tested.
 

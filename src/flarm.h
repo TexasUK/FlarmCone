@@ -1,4 +1,5 @@
-// FLARM parser for PFLAU (alarms), PFLAA (nearby aircraft) and GPRMC (own track), following FTD-012. Receive only: never sends anything to FLARM.
+// FLARM parser for PFLAU (alarms), PFLAA (nearby aircraft), GPRMC (own track and ground
+// speed) and GPGGA (GPS altitude), following FTD-012. Receive only: never sends anything to FLARM.
 #pragma once
 #include <Arduino.h>
 
@@ -22,13 +23,14 @@ struct Pflaa {
   char id[12] = "";
 };
 
-enum Msg { NONE, GOT_PFLAU, GOT_PFLAA, GOT_TRACK };
+enum Msg { NONE, GOT_PFLAU, GOT_PFLAA, GOT_GPRMC, GOT_ALT };
 
 class FlarmParser {
  public:
   Pflau alarm;
   Pflaa traffic;
-  float track = 0;  // own true ground track, degrees
+  bool hasTrack = false;                 // empty when too slow to have one
+  float track = 0, speed = 0, altitude = 0;  // true ground track in degrees, knots, metres above sea level
 
   // Feed one character. Returns which of the fields above a valid sentence has just updated.
   Msg feed(char c) {
@@ -61,9 +63,16 @@ class FlarmParser {
       if (*p == ',') { *p = 0; f[k++] = p + 1; }
 
     if (!strcmp(f[0], "GPRMC")) {
-      if (k < 9 || f[2][0] != 'A' || !*f[8]) return NONE;  // no fix, or too slow to have a track
+      if (k < 9 || f[2][0] != 'A') return NONE;  // no fix
+      hasTrack = *f[8];
       track = atof(f[8]);
-      return GOT_TRACK;
+      speed = atof(f[7]);
+      return GOT_GPRMC;
+    }
+    if (!strcmp(f[0], "GPGGA")) {
+      if (k < 10 || f[6][0] == '0' || !*f[6] || !*f[9]) return NONE;
+      altitude = atof(f[9]);
+      return GOT_ALT;
     }
     if (!strcmp(f[0], "PFLAA")) {
       if (k < 7) return NONE;

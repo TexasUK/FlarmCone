@@ -17,10 +17,50 @@ static inline Rgb mix(Rgb a, Rgb b, float t) {
 }
 static inline float cover(float distFromEdge) { return constrain(distFromEdge + 0.5f, 0.0f, 1.0f); }
 
+static void put565(uint16_t *px, int x, int y, Rgb c) {
+  static const uint8_t BAYER[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+  float d = BAYER[(y & 3) * 4 + (x & 3)] / 16.0f;         // dithering hides RGB565 banding
+  int R = min(31, (int)(c.r * 31 / 255 + d)), G = min(63, (int)(c.g * 63 / 255 + d)), B = min(31, (int)(c.b * 31 / 255 + d));
+  uint16_t v = R << 11 | G << 5 | B;
+  px[y * SZ + x] = v >> 8 | v << 8;                       // matches LV_COLOR_16_SWAP=1
+}
+static void describe(lv_img_dsc_t &img, const uint16_t *px) {
+  img.header.always_zero = 0;
+  img.header.w = SZ;
+  img.header.h = SZ;
+  img.header.cf = LV_IMG_CF_TRUE_COLOR;
+  img.data_size = SZ * SZ * 2;
+  img.data = (const uint8_t *)px;
+}
+
+// Background of the compass screen: a drum seen from the front, lit in the middle.
+static const float DRUM_R = 218, DRUM_TOP = 160, DRUM_BOTTOM = 270;
+static bool renderDrum(lv_img_dsc_t &img) {
+  uint16_t *px = (uint16_t *)ps_malloc(SZ * SZ * 2);
+  if (!px) return false;
+  const Rgb black = {0, 0, 0}, dark = hex(0x07161e), lit = hex(0x2b6d88), hi = hex(0xb5ecff);
+  const float mid = (DRUM_TOP + DRUM_BOTTOM) / 2, half = (DRUM_BOTTOM - DRUM_TOP) / 2;
+  for (int y = 0; y < SZ; y++) {
+    for (int x = 0; x < SZ; x++) {
+      Rgb c = black;
+      float u = (x - CC) / DRUM_R, dy = fabsf(y - mid);
+      if (fabsf(u) < 1 && dy < half + 3) {
+        float facing = sqrtf(1 - u * u);                  // 1 in the middle, 0 at the edges
+        c = mix(dark, lit, facing * facing);
+        c = mix(c, black, 0.45f * powf(min(dy / half, 1.0f), 3));
+        c = mix(c, hi, cover(1.8f - fabsf(dy - half)) * (0.15f + 0.85f * facing));
+        c = mix(black, c, min(1.0f, facing * 2.5f));
+      }
+      put565(px, x, y, c);
+    }
+  }
+  describe(img, px);
+  return true;
+}
+
 static bool renderCone(lv_img_dsc_t &img, float strength) {
   uint16_t *px = (uint16_t *)ps_malloc(SZ * SZ * 2);
   if (!px) return false;
-  static const uint8_t BAYER[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
   const float rs[5] = {ringR(60), ringR(45), ringR(30), ringR(15), 0};
   const float rw[4] = {5, 3.6f, 2.6f, 1.8f};
   const Rgb lit[4] = {hex(0x3f93b3), hex(0x2b6d88), hex(0x1a465a), hex(0x071c26)};
@@ -53,17 +93,9 @@ static bool renderCone(lv_img_dsc_t &img, float strength) {
         float r1 = CONE_R + (major ? 24 : 19);
         c = mix(c, tick, cover((major ? 2.5f : 1.5f) - fromLine) * cover(r - (CONE_R + 11)) * cover(r1 - r));
       }
-      float d = BAYER[(y & 3) * 4 + (x & 3)] / 16.0f;     // dithering hides RGB565 banding
-      int R = min(31, (int)(c.r * 31 / 255 + d)), G = min(63, (int)(c.g * 63 / 255 + d)), B = min(31, (int)(c.b * 31 / 255 + d));
-      uint16_t v = R << 11 | G << 5 | B;
-      px[y * SZ + x] = v >> 8 | v << 8;                   // matches LV_COLOR_16_SWAP=1
+      put565(px, x, y, c);
     }
   }
-  img.header.always_zero = 0;
-  img.header.w = SZ;
-  img.header.h = SZ;
-  img.header.cf = LV_IMG_CF_TRUE_COLOR;
-  img.data_size = SZ * SZ * 2;
-  img.data = (const uint8_t *)px;
+  describe(img, px);
   return true;
 }
