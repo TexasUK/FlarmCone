@@ -56,20 +56,20 @@ An alarm closes the settings straight away, and they close by themselves after 3
 
 ## Alarm sounds
 
-These need a speaker on the board's speaker connector.
+These need a speaker on the board's speaker connector. The links play the same tones on a computer.
 
 | Event | Sound |
 |---|---|
-| Level 1 | Two low beeps every 1.5 seconds |
-| Level 2 | Three quicker, higher beeps every second |
-| Level 3 | Rapid high beeps without a break |
-| GPS or data lost | One falling two-tone, once per outage |
+| [Level 1](sounds/level-1.wav) | Two low beeps every 1.5 seconds |
+| [Level 2](sounds/level-2.wav) | Three quicker, higher beeps every second |
+| [Level 3](sounds/level-3.wav) | Rapid high beeps without a break |
+| [GPS or data lost](sounds/data-lost.wav) | One falling two-tone, once per outage |
 
 With the sound off, "MUTED" stays at the top of every screen. The display cannot tell whether a speaker is connected.
 
 ## The demo
 
-The firmware loops through 12 scenes in just under 4 minutes: normal glide, compass screen, head-on passing over the top, crossing from the right, from the left and below, overtaking from behind, turning in a thermal, obstacle, traffic with unknown direction, alert zone, GPS lost and data lost. The BOOT button skips to the next scene. Turn the demo off in the settings. The demo changes screens by itself at the start of some scenes.
+The firmware loops through 12 scenes in just over 2½ minutes: normal glide, compass screen, head-on passing over the top, crossing from the right, from the left and below, overtaking from behind, turning in a thermal, obstacle, traffic with unknown direction, alert zone, GPS lost and data lost. The BOOT button skips to the next scene. Turn the demo off in the settings. The demo changes screens by itself at the start of some scenes.
 
 ![Head-on sequence](screens/demo-head-on-pass.png)
 

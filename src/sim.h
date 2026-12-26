@@ -18,14 +18,19 @@ class Sim {
   int current() const { return scene; }
   float time() const { return (millis() - t0) / 1000.0f; }
   void begin() { t0 = millis(); base = 40; altBase = 1000; start(GLIDE); }  // from the top, also after a pause
-  void next() { start((scene + 1) % COUNT); }
+  void next() {
+    // Seconds into each scene to begin at: skips most of the wait before an alarm.
+    static const uint8_t FROM[COUNT] = {0, 0, 3, 7, 7, 7, 7, 0, 0, 0, 0, 0};
+    int i = (scene + 1) % COUNT;
+    start(i, FROM[i]);
+  }
   void start(int i, float sec = 0) {
     base = track(time());              // keep own track and altitude continuous from scene to scene
     altBase = altitude(time());
     scene = i;
     t0 = millis() - (uint32_t)(sec * 1000);
     base -= track(sec) - base;
-    climb = (1000 - altBase) / 24;     // the thermal takes you back to 1000 m
+    climb = (1000 - altBase) / 14;     // the thermal takes you back to 1000 m
     altBase -= altitude(sec) - altBase;
     if (i == COMPASS) wantPage = 1;
     if (i == GLIDE || i == CROSSING) wantPage = 0;
@@ -35,8 +40,8 @@ class Sim {
 
   // Own ground track. The turns are what make bearings swing.
   float track(float t) const {
-    if (scene == GLIDE) return base + max(0.0f, t - 9) * 5;
-    if (scene == COMPASS) return base + 35 * sinf(t * TWO_PI / 16);
+    if (scene == GLIDE) return base + max(0.0f, t - 6) * 5;
+    if (scene == COMPASS) return base + 25 * sinf(t * TWO_PI / 12);
     if (scene == THERMAL) return base + t * 10;
     return base;
   }
@@ -85,7 +90,7 @@ class Sim {
 
   // Calls emit(char) for every character of a new set of sentences.
   template <class F> void run(F emit) {
-    static const uint8_t LEN[COUNT] = {17, 16, 30, 29, 29, 30, 24, 12, 8, 8, 10, 8};
+    static const uint8_t LEN[COUNT] = {12, 12, 27, 26, 26, 26, 21, 11, 6, 6, 8, 7};  // when each scene ends
     if (time() > LEN[scene]) { if (hold && scene <= COMPASS) start(scene); else next(); }
     uint32_t now = millis();
     if (now - last < 1000) return;
@@ -116,10 +121,10 @@ class Sim {
       snprintf(b, sizeof(b), "PFLAA,%d,%ld,%ld,%ld,2,1A30%02d,,,,,1", r.level, lroundf(r.d * cosf(a)), lroundf(r.d * sinf(a)), lroundf(r.v), scene);
       send(b, emit);
       snprintf(b, sizeof(b), "PFLAU,6,1,2,1,%d,%ld,%d,%ld,%ld,1A30%02d", r.level, lroundf(r.b), r.level ? 2 : 0, lroundf(r.v), lroundf(r.d), scene);
-    } else if (scene == OBSTACLE && t < 11) {
+    } else if (scene == OBSTACLE && t < 10) {
       float s = 19 - t * 1.8f;
       snprintf(b, sizeof(b), "PFLAU,5,1,2,1,%d,0,3,0,%ld,FFFFFF", s > 15 ? 1 : s > 10 ? 2 : 3, lroundf(max(s, 0.0f) * 30));
-    } else if (scene == UNKNOWN_DIR && t < 7) {
+    } else if (scene == UNKNOWN_DIR && t < 5) {
       long d = lroundf(900 - t * 50);
       snprintf(b, sizeof(b), "PFLAA,1,%ld,,60,1,4B1234,,,,,8", d);  // no east value: direction unknown
       send(b, emit);
