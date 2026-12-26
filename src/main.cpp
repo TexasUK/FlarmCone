@@ -1,11 +1,13 @@
 // FLARM cone display: TEST FIRMWARE with simulated traffic. Not for use in flight.
-// BOOT button: skip to the next scene. Swipe sideways: change between the cone and the compass.
+// BOOT button: skip to the next scene. Swipe sideways: cone, compass, settings.
 #include <Arduino.h>
 #include <lvgl.h>
 #include "cone.h"
 #include "flarm.h"
 #include "panel.h"
+#include "settings.h"
 #include "sim.h"
+#include "sound.h"
 #include "touch.h"
 #include "traffic.h"
 
@@ -17,22 +19,26 @@ static const uint32_t GPS_GRACE_MS = 5000;
 
 static const uint32_t ALARM_HOLD_MS = 5000;     // stay on the cone this long after an alarm or fault
 static const float MIN_TRACK_KT = 8;            // slower than this, GPS track is mostly noise
-// Units on the compass screen
-static const float SPEED_PER_KT = 1.0f, ALT_PER_M = 3.28084f;
-static const char *SPEED_LABEL = "GROUND SPEED  kt", *ALT_LABEL = "GPS ALTITUDE  ft";
+static const uint32_t SETTINGS_IDLE_MS = 30000;  // settings close by themselves
 
 static lv_img_dsc_t coneFull, coneDim, drum;
 static lv_obj_t *view;
 static FlarmParser parser;
 static Sim sim;
 static Traffic traffic;
-static Swipe swipe;
-static int page = 0;                              // screen the pilot chose: 0 cone, 1 compass
+static Touch touch;
+static Sound sound;
+static Settings settings;
+enum Screen { CONE, COMPASS, SETTINGS, SCREENS };
+static int page = CONE, pageBefore = CONE;        // screen the pilot chose, and the one before the settings
+static Screen screen = CONE;                      // screen shown: an alarm overrides the choice
 static float speedKt = 0, altM = 0, shownKt = 0, shownAlt = 0;
-static uint32_t speedAt = 0, altAt = 0, coneUntil = 0;
+static uint32_t speedAt = 0, altAt = 0, coneUntil = 0, alarmUntil = 0;
+static uint32_t settingsAt = 0, tappedAt = 0;
+static int tapped = -1;
+static bool saveFailed = false;
 static bool fresh(uint32_t at) { return at && millis() - at < 5000; }
 static const int SHOW_MAX = 8;                    // more than this is clutter on a 44 mm screen
-static const float SHOW_RANGE = 5000;             // metres
 
 static Pflau fix;                                 // latest sentence
 static bool haveFix = false;
@@ -144,10 +150,11 @@ static void glider(float x, float y, float s, uint32_t col) {
   disc(x, y, s * .17f, col, LV_OPA_COVER);
 }
 static void heightText(float v, float cy, const lv_font_t *f, uint32_t col) {
-  int m = lroundf(fabsf(v) / 10) * 10;
-  if (m == 0) { text("Same height", cy, f, col); return; }
+  const bool feet = settings.v[HEIGHT] == 1;
+  int m = feet ? lroundf(fabsf(v) * 3.28084f / 50) * 50 : lroundf(fabsf(v) / 10) * 10;
+  if (m == 0) { text("Same height", cy, &lv_font_montserrat_20, col); return; }
   char s[16];
-  snprintf(s, sizeof(s), "%d m", m);
+  snprintf(s, sizeof(s), feet ? "%d ft" : "%d m", m);
   lv_point_t sz;
   lv_txt_get_size(&sz, s, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
   text(s, cy, f, col, CC + 16);
@@ -185,6 +192,8 @@ static void drawNearby(float b, float d, float v) {
   }
 }
 
+static void setBrightness(uint8_t v);
+
 // ---------- the screen ----------
 enum Mode { LOST, NO_GPS, CLEAR, MESSAGE, AHEAD, OUTSIDE, PASSING };
 
@@ -200,7 +209,7 @@ static Mode mode() {
 
 // Decided once per frame. LVGL draws in bands, so deciding while drawing could split a frame in two.
 static Mode shownMode = LOST;
-static bool flash = false, showCompass = false;
+static bool flash = false;
 
 static bool trackUsable() { return traffic.track.ok() && fresh(speedAt) && speedKt >= MIN_TRACK_KT; }
 static uint32_t shade(uint32_t col, float k) {  // fades a colour towards the drum's dark edge
@@ -230,10 +239,11 @@ static void smallTape() {
   tri(CC, 378, CC - 9, 362, CC + 9, 362, 0xffffff);
 }
 static void drawCompass() {
-  char s[16];
+  char s[32];
   background(drum);
-  text(SPEED_LABEL, 62, &lv_font_montserrat_20, 0xb9c4c8);
-  if (fresh(speedAt)) snprintf(s, sizeof(s), "%d", (int)lroundf(shownKt * SPEED_PER_KT));
+  snprintf(s, sizeof(s), "GROUND SPEED  %s", settings.name(SPEED));
+  text(s, 62, &lv_font_montserrat_20, 0xb9c4c8);
+  if (fresh(speedAt)) snprintf(s, sizeof(s), "%d", (int)lroundf(shownKt * settings.speedPerKt()));
   else strcpy(s, "---");
   text(s, 106, &lv_font_montserrat_48, 0xffffff);
 
@@ -245,27 +255,105 @@ static void drawCompass() {
   else strcpy(s, "TRK ---");
   text(s, 308, &lv_font_montserrat_28, 0xffffff);
 
-  if (fresh(altAt)) snprintf(s, sizeof(s), "%d", (int)lroundf(shownAlt * ALT_PER_M / 10) * 10);
+  if (fresh(altAt)) snprintf(s, sizeof(s), "%d", (int)lroundf(shownAlt * settings.altPerM() / 10) * 10);
   else strcpy(s, "---");
   text(s, 366, &lv_font_montserrat_48, 0xffffff);
-  text(ALT_LABEL, 408, &lv_font_montserrat_20, 0xb9c4c8);
+  snprintf(s, sizeof(s), "GPS ALTITUDE  %s", settings.name(ALTITUDE));
+  text(s, 408, &lv_font_montserrat_20, 0xb9c4c8);
 }
-// Decide what this frame shows. An alarm or a fault always wins over the chosen screen.
+// Settings: six large tiles, two across, and a wide one for the demo. A tap moves to the next value.
+static const int TILE_W = 158, TILE_H = 92, TILE_GAP = 8, TILE_TOP = 82;
+static void tileAt(int i, int &x, int &y, int &w, int &h) {
+  if (i == DEMO) { x = 133; y = 382; w = 200; h = 42; return; }
+  w = TILE_W;
+  h = TILE_H;
+  x = i % 2 ? 233 + TILE_GAP / 2 : 233 - TILE_GAP / 2 - TILE_W;
+  y = TILE_TOP + i / 2 * (TILE_H + TILE_GAP);
+}
+static void drawSettings(uint32_t now) {
+  box(0, 0, SZ - 1, SZ - 1, 0, 0, LV_OPA_COVER);
+  text("Settings", 58, &lv_font_montserrat_28, 0xdcebf0);
+  for (int i = 0; i < CHOICES; i++) {
+    int x, y, w, h;
+    tileAt(i, x, y, w, h);
+    bool lit = i == tapped && now - tappedAt < 200;
+    box(x, y, x + w, y + h, 14, lit ? 0x2b6d88 : 0x0d2a38, LV_OPA_COVER, 2, 0x3f93b3);
+    if (i == DEMO) {
+      text(settings.demo() ? "Demo: On" : "Demo: Off", y + h / 2, &lv_font_montserrat_20, 0xffffff);
+      continue;
+    }
+    text(CHOICE[i].label, y + 26, &lv_font_montserrat_20, 0xb9c4c8, x + TILE_W / 2);
+    text(settings.name(i), y + 62, &lv_font_montserrat_28, i == VOLUME && !settings.v[i] ? LEVEL[2] : 0xffffff, x + TILE_W / 2);
+  }
+  if (saveFailed) text("Could not save", 442, &lv_font_montserrat_20, LEVEL[2]);
+  else text("Swipe to close", 442, &lv_font_montserrat_20, 0xb9c4c8);
+}
+// Turning the demo off drops its last data at once, so nothing simulated is left on screen without the SIM label.
+static void switchDemo() {
+  if (settings.demo()) { sim.begin(); return; }
+  haveFix = false;
+  speedAt = altAt = 0;
+  traffic = Traffic();
+  page = CONE;                                     // straight to what is left to show
+}
+static void onGesture(Gesture g, int x, int y, uint32_t now) {
+  if ((int32_t)(now - alarmUntil) < 0) return;    // ignored during an alarm and just after it
+  if (g == TAP) {
+    if (screen != SETTINGS) return;
+    settingsAt = now;
+    for (int i = 0; i < CHOICES; i++) {
+      int tx, ty, w, h;
+      tileAt(i, tx, ty, w, h);
+      if (x < tx || x > tx + w || y < ty || y > ty + h) continue;
+      saveFailed = !settings.next(i);
+      tapped = i;
+      tappedAt = now;
+      if (i == VOLUME) { sound.setVolume(settings.v[VOLUME]); sound.sample(); }
+      if (i == BRIGHTNESS) setBrightness(settings.brightness());
+      if (i == DEMO) switchDemo();
+      Serial.printf("# set %s %s%s\n", CHOICE[i].key, settings.name(i), saveFailed ? " NOT SAVED" : "");
+    }
+    return;
+  }
+  const bool fault = (int32_t)(now - coneUntil) < 0;
+  if (page == SETTINGS) page = g == SWIPE_RIGHT ? COMPASS : CONE;
+  else {
+    int to = (page + (g == SWIPE_LEFT ? 1 : SCREENS - 1)) % SCREENS;
+    if (fault) to = SETTINGS;                      // the compass has nothing to show without data
+    if (to == SETTINGS) { pageBefore = page; settingsAt = now; saveFailed = false; }
+    page = to;
+  }
+  Serial.printf("# page %d\n", page);
+}
+// Decide what this frame shows and sounds. An alarm or a new fault always wins over the chosen screen.
 static void prepareFrame(uint32_t now) {
+  const Mode before = shownMode;
+  static bool hadData = false;
   shownMode = mode();
+  const bool isFault = shownMode == LOST || shownMode == NO_GPS;
+  const bool alarm = !isFault && shownMode != CLEAR;
+  if (alarm) alarmUntil = now + ALARM_HOLD_MS;
+  sound.level = alarm ? fix.level : 0;
+  if (isFault && before != LOST && before != NO_GPS && hadData) sound.fault();
+  if (!isFault) hadData = true;
   flash = now % 700 < 420;
   if (shownMode != CLEAR || !fix.gps) coneUntil = now + ALARM_HOLD_MS;
-  showCompass = page == 1 && (int32_t)(now - coneUntil) >= 0;
+  if (page == SETTINGS && (alarm || (isFault && before == CLEAR) || now - settingsAt > SETTINGS_IDLE_MS)) page = pageBefore;
+  screen = page == SETTINGS ? SETTINGS : page == COMPASS && (int32_t)(now - coneUntil) >= 0 ? COMPASS : CONE;
+  sim.hold = screen == SETTINGS;
 }
 
 static void drawView(lv_event_t *e) {
   ctx = lv_event_get_draw_ctx(e);
   const Mode m = shownMode;
-  if (showCompass) drawCompass();
+  if (screen == SETTINGS) drawSettings(millis());
+  else if (screen == COMPASS) drawCompass();
   else background(m == CLEAR || m == AHEAD ? coneFull : coneDim);
 
-  text("SIM", 25, &lv_font_montserrat_20, 0xffffff);  // simulated traffic must never pass for real
-  if (showCompass) return;
+  const bool muted = settings.v[VOLUME] == 0;
+  if (muted) text("MUTED", 25, &lv_font_montserrat_20, LEVEL[2], settings.demo() ? CC + 27 : CC);
+  if (settings.demo()) text("SIM", 25, &lv_font_montserrat_20, 0xffffff, muted ? CC - 38 : CC);  // simulated traffic must never pass for real
+  if (screen != CONE) return;
   char s[24];
   const uint32_t col = LEVEL[fix.level];
   distText(s, sizeof(s), sd);
@@ -282,7 +370,7 @@ static void drawView(lv_event_t *e) {
     const bool all = traffic.track.ok();
     if (all) {
       const Aircraft *a[SHOW_MAX];
-      for (int i = traffic.nearest(a, SHOW_MAX, SHOW_RANGE) - 1; i >= 0; i--) drawNearby(traffic.bearing(*a[i]), a[i]->m.dist(), a[i]->m.s[2]);
+      for (int i = traffic.nearest(a, SHOW_MAX, settings.rangeM()) - 1; i >= 0; i--) drawNearby(traffic.bearing(*a[i]), a[i]->m.dist(), a[i]->m.s[2]);
     }
     // PFLAU repeats one of them; draw it only if it wasn't in the list above
     if (fix.hasBearing && fix.hasDist && !(all && traffic.has(fix.id))) drawNearby(sb, sd, sv);
@@ -304,7 +392,8 @@ static void drawView(lv_event_t *e) {
     tri(CC, CC - 60 + k * 46, CC - 52, CC - 60 - k * 34, CC + 52, CC - 60 - k * 34, col);
     text(sv > 0 ? "Above" : "Below", CC + 16, &lv_font_montserrat_44, 0xffffff);
     char h[16];
-    snprintf(h, sizeof(h), "%d m", (int)lroundf(fabsf(sv) / 10) * 10);
+    if (settings.v[HEIGHT] == 1) snprintf(h, sizeof(h), "%d ft", (int)lroundf(fabsf(sv) * 3.28084f / 50) * 50);
+    else snprintf(h, sizeof(h), "%d m", (int)lroundf(fabsf(sv) / 10) * 10);
     text(h, CC + 66, &lv_font_montserrat_44, col);
   } else if (m == AHEAD) {
     float x, y, size = constrain(56 - sd * 0.036f, 24.0f, 50.0f);
@@ -377,13 +466,14 @@ static void smooth() {
 
 // ---------- LVGL plumbing ----------
 // Pixels are sent by a task on the other core, so the next band can be drawn meanwhile.
-struct Band { lv_disp_drv_t *drv; lv_area_t a; const uint8_t *px; };
+struct Band { lv_disp_drv_t *drv; lv_area_t a; const uint8_t *px; uint8_t brightness; };  // px empty: brightness
 static QueueHandle_t bands;
 
 static void sender(void *) {
   Band b;
   for (;;) {
     xQueueReceive(bands, &b, portMAX_DELAY);
+    if (!b.px) { panel::brightness(b.brightness); continue; }
     uint32_t t = micros();
     panel::push(b.a.x1, b.a.y1, lv_area_get_width(&b.a), lv_area_get_height(&b.a), b.px);
     sendUs += micros() - t;
@@ -395,7 +485,11 @@ static void flush(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *px) {
     for (int y = a->y1; y <= a->y2; y++)
       memcpy(shot + (y * SZ + a->x1) * 2, px + (y - a->y1) * (a->x2 - a->x1 + 1), (a->x2 - a->x1 + 1) * 2);
   if (lv_disp_flush_is_last(d)) frames++;
-  Band b = {d, *a, (const uint8_t *)px};
+  Band b = {d, *a, (const uint8_t *)px, 0};
+  xQueueSend(bands, &b, portMAX_DELAY);
+}
+static void setBrightness(uint8_t v) {  // goes through the sender, as only one core may talk to the panel
+  Band b = {nullptr, {}, nullptr, v};
   xQueueSend(bands, &b, portMAX_DELAY);
 }
 static void rounder(lv_disp_drv_t *, lv_area_t *a) {  // the panel needs even start, odd end
@@ -426,10 +520,10 @@ static void capture() {
   lv_refr_now(nullptr);
   shooting = false;
   const Aircraft *a[SHOW_MAX];
-  int c = traffic.nearest(a, SHOW_MAX, SHOW_RANGE);
+  int c = traffic.nearest(a, SHOW_MAX, settings.rangeM());
   static const char *M[] = {"LOST", "NO_GPS", "CLEAR", "MESSAGE", "AHEAD", "OUTSIDE", "PASSING"};
   Serial.setTxTimeoutMs(1000);
-  Serial.printf("\n# SHOT page %d %s level %d fix %.0f %.0f %.0f shown %.1f %.0f %.0f |", showCompass, M[mode()], fix.level, fix.bearing, fix.dist, fix.vert, sb, sd, sv);
+  Serial.printf("\n# SHOT page %d %s level %d fix %.0f %.0f %.0f shown %.1f %.0f %.0f |", screen, M[mode()], fix.level, fix.bearing, fix.dist, fix.vert, sb, sd, sv);
   for (int i = 0; i < c; i++) Serial.printf(" %s %.0f %.0f %.0f", a[i]->id + 5, traffic.bearing(*a[i]), a[i]->m.dist(), a[i]->m.s[2]);
   Serial.println();
   for (size_t i = 0; i < SZ * SZ * 2;) {
@@ -446,8 +540,14 @@ static void telemetry() {
   sim.other(0, n, e, h);
   float want = atan2f(e, n) * RAD_TO_DEG - tr, got = NAN;
   for (auto &a : traffic.list) if (a.used && !strcmp(a.id, "DD0001")) got = traffic.bearing(a);
-  Serial.printf("# T %d %.2f mode %d lvl %d threat %.1f %.0f %.0f shown %.1f %.0f %.0f near %.2f compass %d trk %.1f %.1f kt %.0f %.0f alt %.0f %.0f\n", sim.current(), t, mode(), fix.level, q.b, q.d, q.v, sb, sd, sv, wrap180(got - want),
-                showCompass, wrap180(tr), traffic.track.shown, sim.speed(t), shownKt, sim.altitude(t), shownAlt);
+  Serial.printf("# T %d %.2f mode %d lvl %d threat %.1f %.0f %.0f shown %.1f %.0f %.0f near %.2f screen %d trk %.1f %.1f kt %.0f %.0f alt %.0f %.0f snd %d beeps %u %u %u faults %u\n", sim.current(), t, mode(), fix.level, q.b, q.d, q.v, sb, sd, sv, wrap180(got - want),
+                screen, wrap180(tr), traffic.track.shown, sim.speed(t), shownKt, sim.altitude(t), shownAlt,
+                sound.level, sound.beeps[1], sound.beeps[2], sound.beeps[3], sound.faults);
+}
+static void printSettings() {
+  Serial.printf("# up %lu s, settings:", (unsigned long)millis() / 1000);
+  for (int i = 0; i < CHOICES; i++) Serial.printf(" %s=%s", CHOICE[i].key, settings.name(i));
+  Serial.println();
 }
 static void commands() {
   static char b[24];
@@ -457,10 +557,13 @@ static void commands() {
     if (c != '\n') { if (n < sizeof(b) - 1) b[n++] = c; continue; }
     b[n] = 0;
     n = 0;
-    int scene; float sec;
-    if (b[0] == 's') capture();
-    else if (b[0] == 't') telemetry();
-    else if (sscanf(b, "p %d", &scene) == 1) page = scene == 1;
+    int scene, tx, ty; float sec;
+    if (!strcmp(b, "s")) capture();
+    else if (!strcmp(b, "t")) telemetry();
+    else if (!strcmp(b, "v")) printSettings();
+    else if (!strcmp(b, "left")) onGesture(SWIPE_LEFT, 0, 0, millis());
+    else if (!strcmp(b, "right")) onGesture(SWIPE_RIGHT, 0, 0, millis());
+    else if (sscanf(b, "tap %d %d", &tx, &ty) == 2) onGesture(TAP, tx, ty, millis());
     else if (sscanf(b, "g %d %f", &scene, &sec) == 2 && scene >= 0 && scene < Sim::COUNT) sim.start(scene, sec);
   }
 }
@@ -496,7 +599,13 @@ void setup() {
   lv_obj_remove_style_all(view);
   lv_obj_set_size(view, SZ, SZ);
   lv_obj_add_event_cb(view, drawView, LV_EVENT_DRAW_MAIN, nullptr);
-  Serial.println(swipe.begin() ? "# touch ready" : "# no touch controller: swiping is off");
+  settings.load();
+  setBrightness(settings.brightness());
+  Wire.begin(15, 14, 400000);
+  Wire.setTimeOut(10);
+  Serial.println(touch.begin() ? "# touch ready" : "# no touch controller: touch is off");
+  Serial.println(sound.begin(settings.v[VOLUME]) ? "# sound ready" : "# no audio chip: sound is off");
+  printSettings();
   sim.begin();
   Serial.println("# ready");
 }
@@ -507,16 +616,17 @@ void loop() {
   uint32_t now = millis();
 
   bool down = digitalRead(BOOT_BTN) == LOW;
-  if (down && !wasDown && now - pressedAt > 250) { pressedAt = now; sim.next(); }
+  if (down && !wasDown && now - pressedAt > 250) { pressedAt = now; if (settings.demo()) sim.next(); }
   wasDown = down;
 
   commands();
-  if (sim.wantPage >= 0) { page = sim.wantPage; sim.wantPage = -1; }
-  if (swipe.poll() && (shownMode == CLEAR && (int32_t)(now - coneUntil) >= 0)) {  // ignored while an alarm holds the cone
-    page = !page;
-    Serial.printf("# swipe: page %d\n", page);
+  if (sim.wantPage >= 0) { if (page != SETTINGS) page = sim.wantPage; sim.wantPage = -1; }
+  Gesture g = touch.poll();
+  if (g != NO_GESTURE) {
+    Serial.printf("# touch %s at %d %d\n", g == TAP ? "tap" : g == SWIPE_LEFT ? "swipe left" : "swipe right", touch.x, touch.y);
+    onGesture(g, touch.x, touch.y, now);
   }
-  sim.run([](char c) {
+  if (settings.demo()) sim.run([](char c) {
     switch (parser.feed(c)) {
       case GOT_PFLAU: onFix(parser.alarm); break;
       case GOT_PFLAA: traffic.report(parser.traffic); break;

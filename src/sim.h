@@ -13,10 +13,11 @@ class Sim {
                                    "turning in a thermal", "obstacle", "traffic, direction unknown", "alert zone", "GPS lost", "data lost"};
     return N[scene];
   }
+  bool hold = false;  // set while the settings are open: a calm scene then repeats, not moving on to an alarm
   int wantPage = -1;  // screen the demo asks for at the start of some scenes: 0 cone, 1 compass
   int current() const { return scene; }
   float time() const { return (millis() - t0) / 1000.0f; }
-  void begin() { start(GLIDE); }
+  void begin() { t0 = millis(); base = 40; altBase = 1000; start(GLIDE); }  // from the top, also after a pause
   void next() { start((scene + 1) % COUNT); }
   void start(int i, float sec = 0) {
     base = track(time());              // keep own track and altitude continuous from scene to scene
@@ -85,7 +86,7 @@ class Sim {
   // Calls emit(char) for every character of a new set of sentences.
   template <class F> void run(F emit) {
     static const uint8_t LEN[COUNT] = {17, 16, 30, 29, 29, 30, 24, 12, 8, 8, 10, 8};
-    if (time() > LEN[scene]) next();
+    if (time() > LEN[scene]) { if (hold && scene <= COMPASS) start(scene); else next(); }
     uint32_t now = millis();
     if (now - last < 1000) return;
     last = now;

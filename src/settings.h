@@ -1,0 +1,42 @@
+// Pilot's choices, kept on the board when the power is off.
+#pragma once
+#include <Arduino.h>
+#include <Preferences.h>
+
+struct Choice { const char *key, *label; int count, def; const char *names[4]; };
+enum { VOLUME, BRIGHTNESS, SPEED, ALTITUDE, HEIGHT, RANGE, DEMO, CHOICES };
+
+static const Choice CHOICE[CHOICES] = {
+    {"volume", "Alarm sound", 4, 2, {"Off", "Low", "Medium", "High"}},
+    {"bright", "Brightness", 4, 3, {"Low", "Medium", "High", "Max"}},
+    {"speed", "Speed", 3, 0, {"kt", "km/h", "mph"}},
+    {"alt", "Altitude", 2, 0, {"ft", "m"}},
+    {"height", "Target height", 2, 0, {"m", "ft"}},
+    {"range", "Traffic range", 3, 1, {"2 km", "5 km", "10 km"}},
+    {"demo", "Demo", 2, 0, {"On", "Off"}},
+};
+
+class Settings {
+ public:
+  int v[CHOICES];
+  void load() {
+    bool open = store.begin("flarmcone", false);
+    for (int i = 0; i < CHOICES; i++) {
+      v[i] = open ? store.getUChar(CHOICE[i].key, CHOICE[i].def) : CHOICE[i].def;
+      if (v[i] >= CHOICE[i].count) v[i] = CHOICE[i].def;
+    }
+  }
+  bool next(int i) {  // returns false if it could not be saved
+    v[i] = (v[i] + 1) % CHOICE[i].count;
+    return store.putUChar(CHOICE[i].key, v[i]) == 1;
+  }
+  const char *name(int i) const { return CHOICE[i].names[v[i]]; }
+  bool demo() const { return v[DEMO] == 0; }
+  float speedPerKt() const { static const float F[] = {1, 1.852f, 1.15078f}; return F[v[SPEED]]; }
+  float altPerM() const { return v[ALTITUDE] ? 1 : 3.28084f; }
+  float rangeM() const { static const float F[] = {2000, 5000, 10000}; return F[v[RANGE]]; }
+  uint8_t brightness() const { static const uint8_t F[] = {70, 130, 190, 255}; return F[v[BRIGHTNESS]]; }
+
+ private:
+  Preferences store;
+};

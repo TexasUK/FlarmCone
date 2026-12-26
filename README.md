@@ -3,7 +3,7 @@
 A round glider instrument that shows where to look when FLARM raises an alarm. It runs on the Waveshare ESP32-S3-Touch-AMOLED-1.75 (466 × 466 pixels) and is drawn with LVGL.
 
 > **Test firmware. Do not use in flight.**
-> It only plays simulated traffic, and "SIM" is always on screen. It has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
+> It only plays simulated traffic, with "SIM" on screen whenever the demo is running. It has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
 
 ![Screens captured from the device](screens/demo-all-scenes.png)
 
@@ -16,7 +16,7 @@ You look along the axis of a cone, with your direction of flight over the ground
 - **Target to the side or behind:** the cone fades, an arrow on the rim points to it, and the clock position is written in the middle.
 - **Nearly straight above or below:** a large "Above" or "Below" replaces the clock position.
 - **Colour** follows FLARM's alarm level: yellow (1), orange (2), red with a flashing outer ring (3).
-- **No alarm:** up to 8 nearby aircraft within 5 km, in grey. Gliders are in the cone; dots on the rim are outside it.
+- **No alarm:** up to 8 nearby aircraft within the chosen range (5 km unless changed), in grey. Gliders are in the cone; dots on the rim are outside it.
 
 "No alarm" does not mean that nobody is near. Aircraft without a known direction are not drawn on that screen, and FLARM only sees suitably equipped aircraft.
 
@@ -25,8 +25,8 @@ You look along the axis of a cone, with your direction of flight over the ground
 ![Compass views captured from the device](screens/compass.png)
 
 - **Small tape:** at the bottom of the cone screen when there is no alarm.
-- **Compass screen:** swipe sideways to switch between it and the cone. It shows ground speed above a large tape, with your track and GPS altitude below.
-- **An alarm or fault always switches to the cone.** The compass comes back five seconds after it clears, and swiping is ignored until then.
+- **Compass screen:** swipe left from the cone. It shows ground speed above a large tape, with your track and GPS altitude below.
+- **An alarm or fault always switches to the cone.** The compass comes back five seconds after it clears. Touch is ignored during an alarm and for five seconds after it.
 
 These come from GPS, so they are not what your panel instruments show:
 
@@ -34,11 +34,42 @@ These come from GPS, so they are not what your panel instruments show:
 - **Ground speed** is not airspeed. Never use it to judge your margin above the stall.
 - **GPS altitude** will not match an altimeter.
 
-Units are knots and feet. Change them with the constants near the top of `src/main.cpp`.
+## Settings
+
+![Settings with the demo on and off, and the no-data screen, captured from the device](screens/settings.png)
+
+Swipe right from the cone, or left from the compass. Tap a tile to change it. Choices are saved on the board.
+
+| Setting | Choices (default in bold) |
+|---|---|
+| Alarm sound | Off, Low, **Medium**, High |
+| Brightness | Low, Medium, High, **Max** |
+| Speed | **kt**, km/h, mph |
+| Altitude (compass screen) | **ft**, m |
+| Target height (above or below you) | **m**, ft |
+| Traffic range (grey aircraft only) | 2 km, **5 km**, 10 km |
+| Demo | **On**, Off |
+
+With the demo off there is no data source yet, so the display shows "No FLARM data", also after a restart. Swipe to get back to the settings.
+
+An alarm closes the settings straight away, and they close by themselves after 30 seconds without a tap. Traffic range never hides an alarm. Distances to targets are always metric.
+
+## Alarm sounds
+
+These need a speaker on the board's speaker connector.
+
+| Event | Sound |
+|---|---|
+| Level 1 | Two low beeps every 1.5 seconds |
+| Level 2 | Three quicker, higher beeps every second |
+| Level 3 | Rapid high beeps without a break |
+| GPS or data lost | One falling two-tone, once per outage |
+
+With the sound off, "MUTED" stays at the top of every screen. The display cannot tell whether a speaker is connected.
 
 ## The demo
 
-The firmware loops through 12 scenes in just under 4 minutes: normal glide, compass screen, head-on passing over the top, crossing from the right, from the left and below, overtaking from behind, turning in a thermal, obstacle, traffic with unknown direction, alert zone, GPS lost and data lost. The BOOT button skips to the next scene. The demo changes screens by itself at the start of some scenes.
+The firmware loops through 12 scenes in just under 4 minutes: normal glide, compass screen, head-on passing over the top, crossing from the right, from the left and below, overtaking from behind, turning in a thermal, obstacle, traffic with unknown direction, alert zone, GPS lost and data lost. The BOOT button skips to the next scene. Turn the demo off in the settings. The demo changes screens by itself at the start of some scenes.
 
 ![Head-on sequence](screens/demo-head-on-pass.png)
 
@@ -67,7 +98,9 @@ Loading this replaces whatever firmware is on the board, so back that up first i
 | `src/motion.h` | Predicts positions between FLARM's once-a-second updates |
 | `src/traffic.h` | Keeps the list of nearby aircraft |
 | `src/sim.h` | Simulated scenes, produced as FLARM sentences |
-| `src/touch.h` | Detects swipes on the touch controller (CST9217) |
+| `src/settings.h` | The settings and their saved values |
+| `src/sound.h` | Alarm tones through the ES8311 audio chip |
+| `src/touch.h` | Detects swipes and taps on the touch controller (CST9217) |
 | `src/panel.h` | Display driver (CO5300 over QSPI at 40 MHz) |
 
 One processor core draws while the other sends the previous part of the picture to the screen.
@@ -81,7 +114,9 @@ Send these as text lines at 115200 baud:
 | Command | Effect |
 |---|---|
 | `g <scene> <seconds>` | Jump to a moment in a scene, e.g. `g 2 20` |
-| `p <0 or 1>` | Show the cone (0) or the compass (1) |
+| `left`, `right` | Act as a swipe |
+| `tap <x> <y>` | Act as a tap |
+| `v` | Print the settings |
 | `t` | Print the true and the drawn position of the threat |
 | `s` | Send the current screen as raw big-endian RGB565, after a `# SHOT` line |
 
@@ -97,8 +132,9 @@ Frame rate and timing are printed every five seconds.
 
 ## Known limits
 
-- About 26 to 39 frames per second, slowest while a close alarm is showing.
+- About 25 to 37 frames per second, slowest while a close alarm is showing.
 - When a turn starts or stops, bearings can be a few degrees out for about a second.
+- Alarm sounds have not been checked against cockpit noise.
 - Readability in direct sunlight has not been tested.
 
 ## References

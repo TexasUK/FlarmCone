@@ -26,6 +26,8 @@ static void cmd(uint8_t c, const uint8_t *data = nullptr, size_t n = 0) {
 }
 static void cmd1(uint8_t c, uint8_t v) { cmd(c, &v, 1); }
 
+static void brightness(uint8_t v) { cmd1(0x51, v); }
+
 static bool begin() {
   pinMode(CS, OUTPUT);
   digitalWrite(CS, HIGH);
