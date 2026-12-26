@@ -1,0 +1,9 @@
+.pio/
+.vscode/
+# firmware images read from a board can hold saved settings and passwords
+backup/
+*.bin
+# early captures, replaced by the demo-*.png files
+screens/scenes.png
+screens/level1-and-data-loss.png
+screens/nearby-traffic.png
