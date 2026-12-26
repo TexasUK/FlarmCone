@@ -34,6 +34,7 @@ static int page = CONE, pageBefore = CONE;        // screen the pilot chose, and
 static Screen screen = CONE;                      // screen shown: an alarm overrides the choice
 static float speedKt = 0, altM = 0, shownKt = 0, shownAlt = 0;
 static uint32_t speedAt = 0, altAt = 0, coneUntil = 0, alarmUntil = 0;
+static uint32_t usbAt = 0;                        // last sentence received over USB
 static uint32_t settingsAt = 0, tappedAt = 0;
 static int tapped = -1;
 static bool saveFailed = false;
@@ -288,12 +289,13 @@ static void drawSettings(uint32_t now) {
   if (saveFailed) text("Could not save", 442, &lv_font_montserrat_20, LEVEL[2]);
   else text("Swipe to close", 442, &lv_font_montserrat_20, 0xb9c4c8);
 }
-// Turning the demo off drops its last data at once, so nothing simulated is left on screen without the SIM label.
+// Drops the old data at once, so nothing simulated is left on screen without the SIM label, or the other way round.
 static void switchDemo() {
-  if (settings.demo()) { sim.begin(); return; }
   haveFix = false;
   speedAt = altAt = 0;
+  usbAt = 0;
   traffic = Traffic();
+  if (settings.demo()) { sim.begin(); return; }
   page = CONE;                                     // straight to what is left to show
 }
 static void onGesture(Gesture g, int x, int y, uint32_t now) {
@@ -351,8 +353,9 @@ static void drawView(lv_event_t *e) {
   else background(m == CLEAR || m == AHEAD ? coneFull : coneDim);
 
   const bool muted = settings.v[VOLUME] == 0;
-  if (muted) text("MUTED", 25, &lv_font_montserrat_20, LEVEL[2], settings.demo() ? CC + 27 : CC);
-  if (settings.demo()) text("SIM", 25, &lv_font_montserrat_20, 0xffffff, muted ? CC - 38 : CC);  // simulated traffic must never pass for real
+  const char *source = settings.demo() ? "SIM" : fresh(usbAt) ? "USB" : nullptr;
+  if (muted) text("MUTED", 25, &lv_font_montserrat_20, LEVEL[2], source ? CC + 27 : CC);
+  if (source) text(source, 25, &lv_font_montserrat_20, 0xffffff, muted ? CC - 38 : CC);  // simulated traffic must never pass for real
   if (screen != CONE) return;
   char s[24];
   const uint32_t col = LEVEL[fix.level];
@@ -549,11 +552,38 @@ static void printSettings() {
   for (int i = 0; i < CHOICES; i++) Serial.printf(" %s=%s", CHOICE[i].key, settings.name(i));
   Serial.println();
 }
-static void commands() {
+// One character of FLARM data, from the demo or from outside.
+static void receive(char c) {
+  switch (parser.feed(c)) {
+    case GOT_PFLAU: onFix(parser.alarm); break;
+    case GOT_PFLAA: traffic.report(parser.traffic); break;
+    case GOT_GPRMC:
+      speedKt = parser.speed;
+      speedAt = millis();
+      if (parser.hasTrack) traffic.track.report(parser.track);
+      break;
+    case GOT_ALT: altM = parser.altitude; altAt = millis(); break;
+    case NONE: break;
+  }
+}
+// USB carries both FLARM sentences, which start with $, and the test commands.
+static void readUsb() {
+  static bool sentence = false;
   static char b[24];
   static size_t n = 0;
   while (Serial.available()) {
     char c = Serial.read();
+    if (c == '$') sentence = true;
+    if (sentence) {
+      if (!settings.demo()) {                      // never mixed with the demo's traffic
+        const uint32_t before = parser.good;
+        receive(c);
+        if (parser.good != before) usbAt = millis();
+      }
+      if (c == '\n') sentence = false;
+      continue;
+    }
+    if (c == '\r') continue;
     if (c != '\n') { if (n < sizeof(b) - 1) b[n++] = c; continue; }
     b[n] = 0;
     n = 0;
@@ -561,6 +591,7 @@ static void commands() {
     if (!strcmp(b, "s")) capture();
     else if (!strcmp(b, "t")) telemetry();
     else if (!strcmp(b, "v")) printSettings();
+    else if (!strcmp(b, "n")) Serial.printf("# sentences: %lu good, %lu damaged\n", (unsigned long)parser.good, (unsigned long)parser.bad);
     else if (!strcmp(b, "left")) onGesture(SWIPE_LEFT, 0, 0, millis());
     else if (!strcmp(b, "right")) onGesture(SWIPE_RIGHT, 0, 0, millis());
     else if (sscanf(b, "tap %d %d", &tx, &ty) == 2) onGesture(TAP, tx, ty, millis());
@@ -569,6 +600,7 @@ static void commands() {
 }
 
 void setup() {
+  Serial.setRxBufferSize(4096);  // a busy second of FLARM data is well over the default 256 bytes
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // never stall the display when no computer is listening
   pinMode(BOOT_BTN, INPUT_PULLUP);
@@ -619,26 +651,14 @@ void loop() {
   if (down && !wasDown && now - pressedAt > 250) { pressedAt = now; if (settings.demo()) sim.next(); }
   wasDown = down;
 
-  commands();
+  readUsb();
   if (sim.wantPage >= 0) { if (page != SETTINGS) page = sim.wantPage; sim.wantPage = -1; }
   Gesture g = touch.poll();
   if (g != NO_GESTURE) {
     Serial.printf("# touch %s at %d %d\n", g == TAP ? "tap" : g == SWIPE_LEFT ? "swipe left" : "swipe right", touch.x, touch.y);
     onGesture(g, touch.x, touch.y, now);
   }
-  if (settings.demo()) sim.run([](char c) {
-    switch (parser.feed(c)) {
-      case GOT_PFLAU: onFix(parser.alarm); break;
-      case GOT_PFLAA: traffic.report(parser.traffic); break;
-      case GOT_GPRMC:
-        speedKt = parser.speed;
-        speedAt = millis();
-        if (parser.hasTrack) traffic.track.report(parser.track);
-        break;
-      case GOT_ALT: altM = parser.altitude; altAt = millis(); break;
-      case NONE: break;
-    }
-  });
+  if (settings.demo()) sim.run(receive);
 
   if (now - lastDraw >= 16) {
     lastDraw = now;

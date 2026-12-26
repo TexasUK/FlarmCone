@@ -3,7 +3,7 @@
 A round glider instrument that shows where to look when FLARM raises an alarm. It runs on the Waveshare ESP32-S3-Touch-AMOLED-1.75 (466 × 466 pixels) and is drawn with LVGL.
 
 > **Test firmware. Do not use in flight.**
-> It only plays simulated traffic, with "SIM" on screen whenever the demo is running. It has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
+> It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
 
 ![Screens captured from the device](screens/demo-all-scenes.png)
 
@@ -50,7 +50,7 @@ Swipe right from the cone, or left from the compass. Tap a tile to change it. Ch
 | Traffic range (grey aircraft only) | 2 km, **5 km**, 10 km |
 | Demo | **On**, Off |
 
-With the demo off there is no data source yet, so the display shows "No FLARM data", also after a restart. Swipe to get back to the settings.
+With the demo off the display waits for data over USB and shows "No FLARM data" until some arrives, also after a restart. Swipe to get back to the settings.
 
 An alarm closes the settings straight away, and they close by themselves after 30 seconds without a tap. Traffic range never hides an alarm. Distances to targets are always metric.
 
@@ -74,6 +74,22 @@ The firmware loops through 12 scenes in just over 2½ minutes: normal glide, com
 ![Head-on sequence](screens/demo-head-on-pass.png)
 
 At power-up, red, green, blue and white bars show for three seconds as a check of the display driver.
+
+## Send FLARM data over USB
+
+With the demo off, the display reads standard FLARM sentences from its USB cable. This tries out live data without any wiring. On Windows, from the project folder:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\send-flarm.ps1
+```
+
+This finds the board and plays `tools/sample-flight.nmea`, an invented flight of 100 seconds: nearby traffic, a glider converging from the left and passing overhead, traffic with unknown direction, and a loss of GPS.
+
+- `-File <path>` plays another log of FLARM sentences, such as one recorded in flight.
+- `-Loop` repeats until you press Ctrl+C.
+- `-Port COM8` chooses the port yourself.
+
+Close any serial monitor first, as only one program can use the port. "USB" at the top of the screen shows where the data comes from. While the demo is on, data over USB is ignored. Sentences with a wrong checksum are thrown away.
 
 ## Build and load
 
@@ -101,11 +117,12 @@ Loading this replaces whatever firmware is on the board, so back that up first i
 | `src/settings.h` | The settings and their saved values |
 | `src/sound.h` | Alarm tones through the ES8311 audio chip |
 | `src/touch.h` | Detects swipes and taps on the touch controller (CST9217) |
+| `tools/send-flarm.ps1` | Sends a log of FLARM sentences to the display |
 | `src/panel.h` | Display driver (CO5300 over QSPI at 40 MHz) |
 
 One processor core draws while the other sends the previous part of the picture to the screen.
 
-The simulator feeds the same parser that live data would use. Only drawn positions are predicted. Alarm levels always come from FLARM.
+The simulator and the USB input feed the same parser. Only drawn positions are predicted. Alarm levels always come from FLARM.
 
 ### Test commands over USB
 
@@ -117,6 +134,8 @@ Send these as text lines at 115200 baud:
 | `left`, `right` | Act as a swipe |
 | `tap <x> <y>` | Act as a tap |
 | `v` | Print the settings |
+| `n` | Print how many sentences arrived whole or damaged |
+| `$...` | A FLARM sentence, used when the demo is off |
 | `t` | Print the true and the drawn position of the threat |
 | `s` | Send the current screen as raw big-endian RGB565, after a `# SHOT` line |
 

@@ -29,15 +29,16 @@ class FlarmParser {
  public:
   Pflau alarm;
   Pflaa traffic;
+  uint32_t good = 0, bad = 0;            // sentences received whole, and damaged ones thrown away
   bool hasTrack = false;                 // empty when too slow to have one
   float track = 0, speed = 0, altitude = 0;  // true ground track in degrees, knots, metres above sea level
 
   // Feed one character. Returns which of the fields above a valid sentence has just updated.
   Msg feed(char c) {
-    if (c == '$') { n = 0; on = true; return NONE; }
+    if (c == '$') { if (on) bad++; n = 0; on = true; return NONE; }
     if (!on) return NONE;
     if (c == '\r' || c == '\n') { on = false; buf[n] = 0; return parse(); }
-    if (n >= sizeof(buf) - 1) { on = false; return NONE; }
+    if (n >= sizeof(buf) - 1) { on = false; bad++; return NONE; }
     buf[n++] = c;
     return NONE;
   }
@@ -49,10 +50,11 @@ class FlarmParser {
 
   Msg parse() {
     char *star = strchr(buf, '*');
-    if (!star || strlen(star) != 3 || !isxdigit(star[1]) || !isxdigit(star[2])) return NONE;
+    if (!star || strlen(star) != 3 || !isxdigit(star[1]) || !isxdigit(star[2])) { bad++; return NONE; }
     uint8_t sum = 0;
     for (char *p = buf; p < star; p++) sum ^= (uint8_t)*p;
-    if (sum != strtoul(star + 1, nullptr, 16)) return NONE;
+    if (sum != strtoul(star + 1, nullptr, 16)) { bad++; return NONE; }
+    good++;
     *star = 0;
 
     // Split by hand: strtok would swallow empty fields, and empty fields have meaning here.
@@ -62,14 +64,15 @@ class FlarmParser {
     for (char *p = buf; *p && k < 16; p++)
       if (*p == ',') { *p = 0; f[k++] = p + 1; }
 
-    if (!strcmp(f[0], "GPRMC")) {
+    const bool gnss = f[0][0] == 'G' && strlen(f[0]) == 5;  // GP, or GN from multi-system receivers
+    if (gnss && !strcmp(f[0] + 2, "RMC")) {
       if (k < 9 || f[2][0] != 'A') return NONE;  // no fix
       hasTrack = *f[8];
       track = atof(f[8]);
       speed = atof(f[7]);
       return GOT_GPRMC;
     }
-    if (!strcmp(f[0], "GPGGA")) {
+    if (gnss && !strcmp(f[0] + 2, "GGA")) {
       if (k < 10 || f[6][0] == '0' || !*f[6] || !*f[9]) return NONE;
       altitude = atof(f[9]);
       return GOT_ALT;
