@@ -1,6 +1,6 @@
 # FLARM cone display
 
-A round glider instrument that shows where to look when FLARM raises an alarm. It runs on the Waveshare ESP32-S3-Touch-AMOLED-1.75 (466 × 466 pixels) and is drawn with LVGL.
+A round glider instrument that shows where to look when FLARM raises an alarm. It runs on the [[Waveshare ESP32-S3-Touch-AMOLED-1.75](https://thepihut.com/products/esp32-s3-1-75-amoled-round-touch-display-dev-board-466x466?srsltid=AY6E9624M0IZ4i0MiGLW5bCnG6CHLdVBzYa4zRQyfJSATQu0O1bKdLc4) (466 × 466 pixels) and is drawn with LVGL.
 
 > **Test firmware. Do not use in flight.**
 > It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It can also listen on its RXD pin, but it has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
