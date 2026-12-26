@@ -3,7 +3,7 @@
 A round glider instrument that shows where to look when FLARM raises an alarm. It runs on the Waveshare ESP32-S3-Touch-AMOLED-1.75 (466 × 466 pixels) and is drawn with LVGL.
 
 > **Test firmware. Do not use in flight.**
-> It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
+> It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It can also listen on its RXD pin, but it has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
 
 ![Screens captured from the device](screens/demo-all-scenes.png)
 
@@ -50,7 +50,7 @@ Swipe right from the cone, or left from the compass. Tap a tile to change it. Ch
 | Traffic range (grey aircraft only) | 2 km, **5 km**, 10 km |
 | Demo | **On**, Off |
 
-With the demo off the display waits for data over USB and shows "No FLARM data" until some arrives, also after a restart. Swipe to get back to the settings.
+With the demo off the display waits for data on RXD or USB and shows "No FLARM data" until some arrives, also after a restart. Swipe to get back to the settings.
 
 An alarm closes the settings straight away, and they close by themselves after 30 seconds without a tap. Traffic range never hides an alarm. Distances to targets are always metric.
 
@@ -114,6 +114,7 @@ Loading this replaces whatever firmware is on the board, so back that up first i
 | `src/motion.h` | Predicts positions between FLARM's once-a-second updates |
 | `src/traffic.h` | Keeps the list of nearby aircraft |
 | `src/sim.h` | Simulated scenes, produced as FLARM sentences |
+| `src/port.h` | Listens on the RXD pin and finds the port speed |
 | `src/settings.h` | The settings and their saved values |
 | `src/sound.h` | Alarm tones through the ES8311 audio chip |
 | `src/touch.h` | Detects swipes and taps on the touch controller (CST9217) |
@@ -122,7 +123,7 @@ Loading this replaces whatever firmware is on the board, so back that up first i
 
 One processor core draws while the other sends the previous part of the picture to the screen.
 
-The simulator and the USB input feed the same parser. Only drawn positions are predicted. Alarm levels always come from FLARM.
+The simulator, USB and RXD all use the same parser. Only drawn positions are predicted. Alarm levels always come from FLARM.
 
 ### Test commands over USB
 
@@ -134,20 +135,35 @@ Send these as text lines at 115200 baud:
 | `left`, `right` | Act as a swipe |
 | `tap <x> <y>` | Act as a tap |
 | `v` | Print the settings |
-| `n` | Print how many sentences arrived whole or damaged |
+| `n` | Print how many sentences arrived whole or damaged, and the speed found on RXD |
 | `$...` | A FLARM sentence, used when the demo is off |
 | `t` | Print the true and the drawn position of the threat |
 | `s` | Send the current screen as raw big-endian RGB565, after a `# SHOT` line |
 
 Frame rate and timing are printed every five seconds.
 
-## Before it can use live data
+## Connecting a FLARM
 
-- FLARM data ports are RS-232. They need a level converter to 3.3 V; a direct connection could damage the board.
-- The glider's 12 V supply needs converting to 5 V.
-- Connect only FLARM's transmit line. FLARM warns that receiving commands in flight can interrupt its warnings.
-- The port must run at 19200 baud or faster for nearby traffic (`PFLAA`) to be sent.
+**Not yet tried with a real FLARM.** The input was tested by sending sentences to the pin from inside the board. Test on the bench first.
+
+The display listens on the **RXD** pin (GPIO44) of the 8-pin header. The pins are labelled on the back of the board.
+
+| From | To |
+|---|---|
+| FLARM transmit (RS-232) | RS-232 input of the level converter |
+| Converter 3.3 V output | **RXD** |
+| Converter supply | **3V3** |
+| Ground of FLARM and converter | **GND** |
+
+- **Never connect FLARM straight to RXD.** FLARM ports use RS-232 voltages, which can damage the board. Use a converter with a 3.3 V output, such as a MAX3232 module.
+- **Leave TXD unconnected.** The display only listens. FLARM warns that receiving commands in flight can interrupt its warnings.
+- **Power:** the board needs 5 V, on USB or on **VBUS**. Do not feed both at once, as they are the same connection. The glider's 12 V needs a converter and a fuse.
+- **Speed:** found automatically, from 4800 to 230400 baud, normally within 10 seconds. FLARM needs 19200 or faster to send nearby traffic (`PFLAA`).
+- **Sources:** data on RXD takes over from USB and switches the demo off for good. If FLARM then fails, you see that, and not made-up traffic. Data on RXD has no label at the top of the screen.
+- **"Signal found, not readable":** something arrives, but not FLARM sentences. Check the converter and the FLARM port's settings.
 - Bearings are relative to your ground track, not your heading, so in a crosswind they differ by the drift angle.
+
+`pio run -e rxtest` builds a bench test that drives the RXD pin itself. Never load it with anything connected to RXD.
 
 ## Known limits
 
@@ -159,6 +175,6 @@ Frame rate and timing are printed every five seconds.
 ## References
 
 - [FLARM Data Port Interface Control Document (FTD-012)](https://www.flarm.com/wp-content/uploads/2024/04/FTD-012-Data-Port-Interface-Control-Document-ICD.pdf)
-- [Waveshare board documentation](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75)
+- [Waveshare board documentation](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75) and [circuit diagram](https://files.waveshare.net/wiki/ESP32-S3-Touch-AMOLED-1.75/ESP32-S3-Touch-AMOLED-1.75-schematic.pdf)
 
 FLARM is a registered trademark of FLARM Technology. This project is independent and not affiliated with or endorsed by them.

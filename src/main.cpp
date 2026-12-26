@@ -5,6 +5,7 @@
 #include "cone.h"
 #include "flarm.h"
 #include "panel.h"
+#include "port.h"
 #include "settings.h"
 #include "sim.h"
 #include "sound.h"
@@ -34,6 +35,9 @@ static int page = CONE, pageBefore = CONE;        // screen the pilot chose, and
 static Screen screen = CONE;                      // screen shown: an alarm overrides the choice
 static float speedKt = 0, altM = 0, shownKt = 0, shownAlt = 0;
 static uint32_t speedAt = 0, altAt = 0, coneUntil = 0, alarmUntil = 0;
+static Port port;
+static FlarmParser portParser;                    // its own, so noise on the pin cannot spoil USB data
+static uint32_t portAt = 0;                       // last sentence received on the data port
 static uint32_t usbAt = 0;                        // last sentence received over USB
 static uint32_t settingsAt = 0, tappedAt = 0;
 static int tapped = -1;
@@ -366,7 +370,7 @@ static void drawView(lv_event_t *e) {
     line(361, 105, 105, 361, 12, 0xff3b30);
     box(66, 184, 400, 282, 0, 0, LV_OPA_COVER);
     text(m == LOST ? "No FLARM data" : "No GPS fix", 216, &lv_font_montserrat_40, 0xffffff);
-    text(m == LOST ? "Check cable and power" : "FLARM cannot warn", 260, &lv_font_montserrat_20, 0xffffff);
+    text(m == LOST ? port.unreadable() ? "Signal found, not readable" : "Check cable and power" : "FLARM cannot warn", 260, &lv_font_montserrat_20, 0xffffff);
     return;
   }
   if (m == CLEAR) {
@@ -552,20 +556,49 @@ static void printSettings() {
   for (int i = 0; i < CHOICES; i++) Serial.printf(" %s=%s", CHOICE[i].key, settings.name(i));
   Serial.println();
 }
-// One character of FLARM data, from the demo or from outside.
-static void receive(char c) {
-  switch (parser.feed(c)) {
-    case GOT_PFLAU: onFix(parser.alarm); break;
-    case GOT_PFLAA: traffic.report(parser.traffic); break;
+// One character of FLARM data, from any source.
+static void take(FlarmParser &p, char c) {
+  switch (p.feed(c)) {
+    case GOT_PFLAU: onFix(p.alarm); break;
+    case GOT_PFLAA: traffic.report(p.traffic); break;
     case GOT_GPRMC:
-      speedKt = parser.speed;
+      speedKt = p.speed;
       speedAt = millis();
-      if (parser.hasTrack) traffic.track.report(parser.track);
+      if (p.hasTrack) traffic.track.report(p.track);
       break;
-    case GOT_ALT: altM = parser.altitude; altAt = millis(); break;
+    case GOT_ALT: altM = p.altitude; altAt = millis(); break;
     case NONE: break;
   }
 }
+static void receive(char c) { take(parser, c); }
+// The data port always wins. The demo is switched off for good, not paused: if FLARM then fails,
+// the display must show that and not go back to made-up traffic.
+static void readPort() {
+  port.poll(portParser.good, [](char c) {
+    if (c == '\n' || c == '\r') {
+      FlarmParser trial = portParser;             // is this a whole sentence?
+      trial.feed(c);
+      if (trial.good != portParser.good) {
+        if (settings.demo()) { settings.demoOff(); switchDemo(); Serial.println("# FLARM on RX: demo off"); }
+        else if (!fresh(portAt)) switchDemo();     // drop what USB sent before
+        portAt = millis();
+        usbAt = 0;
+      }
+    }
+    take(portParser, c);
+  });
+}
+#ifdef RX_SELFTEST
+#include "esp_rom_gpio.h"
+#include "soc/gpio_sig_map.h"
+static void testSpeed(uint32_t baud) {
+  Serial2.end();
+  Serial2.setTxBufferSize(8192);
+  Serial2.begin(baud, SERIAL_8N1, -1, Port::RX_PIN);
+  gpio_set_direction((gpio_num_t)Port::RX_PIN, GPIO_MODE_INPUT_OUTPUT);
+  esp_rom_gpio_connect_out_signal(Port::RX_PIN, U2TXD_OUT_IDX, false, false);
+}
+#endif
 // USB carries both FLARM sentences, which start with $, and the test commands.
 static void readUsb() {
   static bool sentence = false;
@@ -575,7 +608,12 @@ static void readUsb() {
     char c = Serial.read();
     if (c == '$') sentence = true;
     if (sentence) {
-      if (!settings.demo()) {                      // never mixed with the demo's traffic
+#ifdef RX_SELFTEST
+      Serial2.write(c);
+      if (c == '\n') sentence = false;
+      continue;
+#endif
+      if (!settings.demo() && !fresh(portAt)) {    // never mixed with the demo or the data port
         const uint32_t before = parser.good;
         receive(c);
         if (parser.good != before) usbAt = millis();
@@ -590,8 +628,12 @@ static void readUsb() {
     int scene, tx, ty; float sec;
     if (!strcmp(b, "s")) capture();
     else if (!strcmp(b, "t")) telemetry();
+#ifdef RX_SELFTEST
+    else if (b[0] == 'b') testSpeed(atoi(b + 1));
+#endif
     else if (!strcmp(b, "v")) printSettings();
-    else if (!strcmp(b, "n")) Serial.printf("# sentences: %lu good, %lu damaged\n", (unsigned long)parser.good, (unsigned long)parser.bad);
+    else if (!strcmp(b, "n")) Serial.printf("# sentences: %lu good, %lu damaged. RX: %lu good, %lu damaged, speed %lu\n", (unsigned long)parser.good, (unsigned long)parser.bad,
+                                               (unsigned long)portParser.good, (unsigned long)portParser.bad, (unsigned long)port.speed());
     else if (!strcmp(b, "left")) onGesture(SWIPE_LEFT, 0, 0, millis());
     else if (!strcmp(b, "right")) onGesture(SWIPE_RIGHT, 0, 0, millis());
     else if (sscanf(b, "tap %d %d", &tx, &ty) == 2) onGesture(TAP, tx, ty, millis());
@@ -638,6 +680,7 @@ void setup() {
   Serial.println(touch.begin() ? "# touch ready" : "# no touch controller: touch is off");
   Serial.println(sound.begin(settings.v[VOLUME]) ? "# sound ready" : "# no audio chip: sound is off");
   printSettings();
+  port.begin();
   sim.begin();
   Serial.println("# ready");
 }
@@ -651,6 +694,7 @@ void loop() {
   if (down && !wasDown && now - pressedAt > 250) { pressedAt = now; if (settings.demo()) sim.next(); }
   wasDown = down;
 
+  readPort();
   readUsb();
   if (sim.wantPage >= 0) { if (page != SETTINGS) page = sim.wantPage; sim.wantPage = -1; }
   Gesture g = touch.poll();

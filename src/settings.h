@@ -31,6 +31,7 @@ class Settings {
     return store.putUChar(CHOICE[i].key, v[i]) == 1;
   }
   const char *name(int i) const { return CHOICE[i].names[v[i]]; }
+  void demoOff() { v[DEMO] = 1; store.putUChar(CHOICE[DEMO].key, 1); }
   bool demo() const { return v[DEMO] == 0; }
   float speedPerKt() const { static const float F[] = {1, 1.852f, 1.15078f}; return F[v[SPEED]]; }
   float altPerM() const { return v[ALTITUDE] ? 1 : 3.28084f; }
