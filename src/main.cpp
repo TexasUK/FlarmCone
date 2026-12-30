@@ -16,6 +16,9 @@
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 static const int BOOT_BTN = 0;
+// Longest wait, in ms, when a computer is connected but not reading. NEVER 0: the USB library counts down
+// from it, so 0 wraps round and freezes the whole display, alarms included.
+static const uint32_t USB_WAIT_MS = 1;
 static const uint32_t DATA_TIMEOUT_MS = 3500;  // PFLAU arrives every second, 1.8 s at most
 static const uint32_t GPS_GRACE_MS = 5000;
 
@@ -556,7 +559,7 @@ static void capture() {
     if (!n) break;
     i += n;
   }
-  Serial.setTxTimeoutMs(0);
+  Serial.setTxTimeoutMs(USB_WAIT_MS);
 }
 // Compares what is drawn with where the simulated aircraft really are at this moment.
 static void telemetry() {
@@ -666,7 +669,7 @@ static void readUsb() {
 void setup() {
   Serial.setRxBufferSize(4096);  // a busy second of FLARM data is well over the default 256 bytes
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);  // never stall the display when no computer is listening
+  Serial.setTxTimeoutMs(USB_WAIT_MS);
   pinMode(BOOT_BTN, INPUT_PULLUP);
   delay(300);
   if (!panel::begin()) halt("display did not start");
