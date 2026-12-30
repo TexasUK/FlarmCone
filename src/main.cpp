@@ -6,6 +6,7 @@
 #include "flarm.h"
 #include "panel.h"
 #include "port.h"
+#include "sender.h"
 #include "settings.h"
 #include "sim.h"
 #include "sound.h"
@@ -37,6 +38,7 @@ static float speedKt = 0, altM = 0, shownKt = 0, shownAlt = 0;
 static uint32_t speedAt = 0, altAt = 0, coneUntil = 0, alarmUntil = 0;
 static Port port;
 static FlarmParser portParser;                    // its own, so noise on the pin cannot spoil USB data
+static Sender device;                            // what is sending the live data
 static uint32_t portAt = 0;                       // last sentence received on the data port
 static uint32_t usbAt = 0;                        // last sentence received over USB
 static uint32_t settingsAt = 0, tappedAt = 0;
@@ -266,10 +268,14 @@ static void drawCompass() {
   snprintf(s, sizeof(s), "GPS ALTITUDE  %s", settings.name(ALTITUDE));
   text(s, 408, &lv_font_montserrat_20, 0xb9c4c8);
 }
-// Settings: six large tiles, two across, and a wide one for the demo. A tap moves to the next value.
-static const int TILE_W = 158, TILE_H = 92, TILE_GAP = 8, TILE_TOP = 82;
+// The device recognised, or else the one chosen in the settings, or else FLARM.
+static const char *deviceName() {
+  int k = device.kind() ? device.kind() : settings.v[SOURCE];
+  return CHOICE[SOURCE].names[k ? k : Sender::FLARM];
+}
+// Settings: eight tiles, two across. A tap moves to the next value.
+static const int TILE_W = 158, TILE_H = 74, TILE_GAP = 6, TILE_TOP = 78;
 static void tileAt(int i, int &x, int &y, int &w, int &h) {
-  if (i == DEMO) { x = 133; y = 382; w = 200; h = 42; return; }
   w = TILE_W;
   h = TILE_H;
   x = i % 2 ? 233 + TILE_GAP / 2 : 233 - TILE_GAP / 2 - TILE_W;
@@ -283,21 +289,27 @@ static void drawSettings(uint32_t now) {
     tileAt(i, x, y, w, h);
     bool lit = i == tapped && now - tappedAt < 200;
     box(x, y, x + w, y + h, 14, lit ? 0x2b6d88 : 0x0d2a38, LV_OPA_COVER, 2, 0x3f93b3);
-    if (i == DEMO) {
-      text(settings.demo() ? "Demo: On" : "Demo: Off", y + h / 2, &lv_font_montserrat_20, 0xffffff);
-      continue;
+    const char *label = CHOICE[i].label, *value = settings.name(i);
+    uint32_t labelCol = 0xb9c4c8;
+    if (i == SOURCE && device.kind() && !settings.demo()) {
+      if (!settings.v[i]) { label = "Input (auto)"; value = deviceName(); }
+      else if (settings.v[i] != device.kind()) {   // the data is used all the same
+        label = device.kind() == Sender::SOFTRF ? "Found SoftRF" : "Found FLARM";
+        labelCol = LEVEL[2];
+      }
     }
-    text(CHOICE[i].label, y + 26, &lv_font_montserrat_20, 0xb9c4c8, x + TILE_W / 2);
-    text(settings.name(i), y + 62, &lv_font_montserrat_28, i == VOLUME && !settings.v[i] ? LEVEL[2] : 0xffffff, x + TILE_W / 2);
+    text(label, y + 20, &lv_font_montserrat_20, labelCol, x + TILE_W / 2);
+    text(value, y + 50, &lv_font_montserrat_28, i == VOLUME && !settings.v[i] ? LEVEL[2] : 0xffffff, x + TILE_W / 2);
   }
-  if (saveFailed) text("Could not save", 442, &lv_font_montserrat_20, LEVEL[2]);
-  else text("Swipe to close", 442, &lv_font_montserrat_20, 0xb9c4c8);
+  if (saveFailed) text("Could not save", 422, &lv_font_montserrat_20, LEVEL[2]);
+  else text("Swipe to close", 422, &lv_font_montserrat_20, 0xb9c4c8);
 }
 // Drops the old data at once, so nothing simulated is left on screen without the SIM label, or the other way round.
 static void switchDemo() {
   haveFix = false;
   speedAt = altAt = 0;
   usbAt = 0;
+  device = Sender();
   traffic = Traffic();
   if (settings.demo()) { sim.begin(); return; }
   page = CONE;                                     // straight to what is left to show
@@ -316,6 +328,7 @@ static void onGesture(Gesture g, int x, int y, uint32_t now) {
       tappedAt = now;
       if (i == VOLUME) { sound.setVolume(settings.v[VOLUME]); sound.sample(); }
       if (i == BRIGHTNESS) setBrightness(settings.brightness());
+      if (i == SOURCE && settings.v[i]) port.prefer(settings.firstSpeed());
       if (i == DEMO) switchDemo();
       Serial.printf("# set %s %s%s\n", CHOICE[i].key, settings.name(i), saveFailed ? " NOT SAVED" : "");
     }
@@ -361,7 +374,7 @@ static void drawView(lv_event_t *e) {
   if (muted) text("MUTED", 25, &lv_font_montserrat_20, LEVEL[2], source ? CC + 27 : CC);
   if (source) text(source, 25, &lv_font_montserrat_20, 0xffffff, muted ? CC - 38 : CC);  // simulated traffic must never pass for real
   if (screen != CONE) return;
-  char s[24];
+  char s[32];
   const uint32_t col = LEVEL[fix.level];
   distText(s, sizeof(s), sd);
 
@@ -369,8 +382,13 @@ static void drawView(lv_event_t *e) {
     line(105, 105, 361, 361, 12, 0xff3b30);
     line(361, 105, 105, 361, 12, 0xff3b30);
     box(66, 184, 400, 282, 0, 0, LV_OPA_COVER);
-    text(m == LOST ? "No FLARM data" : "No GPS fix", 216, &lv_font_montserrat_40, 0xffffff);
-    text(m == LOST ? port.unreadable() ? "Signal found, not readable" : "Check cable and power" : "FLARM cannot warn", 260, &lv_font_montserrat_20, 0xffffff);
+    snprintf(s, sizeof(s), "No %s data", deviceName());
+    text(m == LOST ? s : "No GPS fix", 216, &lv_font_montserrat_40, 0xffffff);
+    snprintf(s, sizeof(s), "%s cannot warn", deviceName());
+    // Whole sentences, but never PFLAU: the sender is connected and its traffic output is off.
+    const uint32_t heardAt = max(portAt, usbAt);
+    const bool noTraffic = !settings.demo() && heardAt && millis() - heardAt < 2500;
+    text(m == NO_GPS ? s : port.unreadable() ? "Signal found, not readable" : noTraffic ? "Data found, but no traffic" : "Check cable and power", 260, &lv_font_montserrat_20, 0xffffff);
     return;
   }
   if (m == CLEAR) {
@@ -380,7 +398,7 @@ static void drawView(lv_event_t *e) {
       for (int i = traffic.nearest(a, SHOW_MAX, settings.rangeM()) - 1; i >= 0; i--) drawNearby(traffic.bearing(*a[i]), a[i]->m.dist(), a[i]->m.s[2]);
     }
     // PFLAU repeats one of them; draw it only if it wasn't in the list above
-    if (fix.hasBearing && fix.hasDist && !(all && traffic.has(fix.id))) drawNearby(sb, sd, sv);
+    if (fix.hasBearing && fix.hasDist && !(all && traffic.lists(fix.id, target))) drawNearby(sb, sd, sv);
     // Never say "No alarm" while FLARM is without GPS: it cannot warn then.
     if (fix.gps) smallTape();
     if (fix.gps) text("No alarm", CC + 104, &lv_font_montserrat_28, 0xdcebf0);
@@ -558,7 +576,10 @@ static void printSettings() {
 }
 // One character of FLARM data, from any source.
 static void take(FlarmParser &p, char c) {
-  switch (p.feed(c)) {
+  const uint32_t good = p.good, softrf = p.softrf;
+  const Msg msg = p.feed(c);
+  if (p.good != good && !settings.demo()) device.heard(p.softrf != softrf, msg == GOT_PFLAU, millis());
+  switch (msg) {
     case GOT_PFLAU: onFix(p.alarm); break;
     case GOT_PFLAA: traffic.report(p.traffic); break;
     case GOT_GPRMC:
@@ -632,8 +653,9 @@ static void readUsb() {
     else if (b[0] == 'b') testSpeed(atoi(b + 1));
 #endif
     else if (!strcmp(b, "v")) printSettings();
-    else if (!strcmp(b, "n")) Serial.printf("# sentences: %lu good, %lu damaged. RX: %lu good, %lu damaged, speed %lu\n", (unsigned long)parser.good, (unsigned long)parser.bad,
-                                               (unsigned long)portParser.good, (unsigned long)portParser.bad, (unsigned long)port.speed());
+    else if (!strcmp(b, "n")) Serial.printf("# sentences: %lu good, %lu damaged. RX: %lu good, %lu damaged, speed %lu, sender %s\n", (unsigned long)parser.good, (unsigned long)parser.bad,
+                                               (unsigned long)portParser.good, (unsigned long)portParser.bad, (unsigned long)port.speed(),
+                                               device.kind() ? CHOICE[SOURCE].names[device.kind()] : "not known");
     else if (!strcmp(b, "left")) onGesture(SWIPE_LEFT, 0, 0, millis());
     else if (!strcmp(b, "right")) onGesture(SWIPE_RIGHT, 0, 0, millis());
     else if (sscanf(b, "tap %d %d", &tx, &ty) == 2) onGesture(TAP, tx, ty, millis());
@@ -681,6 +703,7 @@ void setup() {
   Serial.println(sound.begin(settings.v[VOLUME]) ? "# sound ready" : "# no audio chip: sound is off");
   printSettings();
   port.begin();
+  port.prefer(settings.firstSpeed());
   sim.begin();
   Serial.println("# ready");
 }

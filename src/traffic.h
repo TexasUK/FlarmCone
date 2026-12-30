@@ -50,6 +50,16 @@ class Traffic {
     for (auto &a : list) if (a.used && !strcmp(a.id, id)) return true;
     return false;
   }
+  // Is this PFLAU target already in the list? Normally the ID tells. But SoftRF gives an aircraft in
+  // stealth mode a different made-up ID (FFFFFx) in PFLAU and PFLAA, and older FLARMs send no ID in
+  // PFLAU. Those are compared by place: drawn this close together they would overlap anyway.
+  bool lists(const char *id, const Motion &m) const {
+    if (*id && strncmp(id, "FFFFF", 5)) return has(id);
+    for (auto &a : list)
+      if (a.used && (!*id || !strncmp(a.id, "FFFFF", 5)) && fabsf(a.m.s[2] - m.s[2]) < 50 &&
+          hypotf(a.m.s[0] - m.s[0], a.m.s[1] - m.s[1]) < 100 + 0.05f * m.dist()) return true;
+    return false;
+  }
   float bearing(const Aircraft &a) const { return wrap180(a.m.bearing() - track.shown); }
   // The nearest aircraft within range, nearest first.
   int nearest(const Aircraft **out, int max, float range) const {

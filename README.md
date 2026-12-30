@@ -1,9 +1,9 @@
 # FLARM cone display
 
-A round glider instrument that shows where to look when FLARM raises an alarm. It runs on the [[Waveshare ESP32-S3-Touch-AMOLED-1.75](https://thepihut.com/products/esp32-s3-1-75-amoled-round-touch-display-dev-board-466x466?srsltid=AY6E9624M0IZ4i0MiGLW5bCnG6CHLdVBzYa4zRQyfJSATQu0O1bKdLc4) (466 × 466 pixels) and is drawn with LVGL.
+A round glider instrument that shows where to look when FLARM raises an alarm. It reads a FLARM or a [SoftRF](https://github.com/moshe-braner/SoftRF) device, such as a LilyGo T-Beam, and works out which one is connected. It runs on the [[Waveshare ESP32-S3-Touch-AMOLED-1.75](https://thepihut.com/products/esp32-s3-1-75-amoled-round-touch-display-dev-board-466x466?srsltid=AY6E9624M0IZ4i0MiGLW5bCnG6CHLdVBzYa4zRQyfJSATQu0O1bKdLc4) (466 × 466 pixels) and is drawn with LVGL.
 
 > **Test firmware. Do not use in flight.**
-> It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It can also listen on its RXD pin, but it has not been connected to a real FLARM. It is not certified and does not replace an approved FLARM display or a proper lookout.
+> It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It can also listen on its RXD pin, but it has not been connected to a real FLARM or SoftRF device. It is not certified and does not replace an approved FLARM display or a proper lookout.
 
 ![Screens captured from the device](screens/demo-all-scenes.png)
 
@@ -48,9 +48,15 @@ Swipe right from the cone, or left from the compass. Tap a tile to change it. Ch
 | Altitude (compass screen) | **ft**, m |
 | Target height (above or below you) | **m**, ft |
 | Traffic range (grey aircraft only) | 2 km, **5 km**, 10 km |
+| Input | **Auto**, FLARM, SoftRF |
 | Demo | **On**, Off |
 
 With the demo off the display waits for data on RXD or USB and shows "No FLARM data" until some arrives, also after a restart. Swipe to get back to the settings.
+
+**Input** is only a hint. Data from either device is always read, whatever is chosen.
+
+- **Auto** recognises SoftRF by a sentence that only it sends, within about 10 seconds. A sender that has not sent it after 25 seconds is taken to be a FLARM. The tile then shows "Input (auto)" and the device found.
+- **FLARM** or **SoftRF** sets the port speed tried first (19200 or 38400 baud) and the name used in messages. If the other device is found, the tile says so in orange.
 
 An alarm closes the settings straight away, and they close by themselves after 30 seconds without a tap. Traffic range never hides an alarm. Distances to targets are always metric.
 
@@ -85,6 +91,7 @@ powershell -ExecutionPolicy Bypass -File tools\send-flarm.ps1
 
 This finds the board and plays `tools/sample-flight.nmea`, an invented flight of 100 seconds: nearby traffic, a glider converging from the left and passing overhead, traffic with unknown direction, and a loss of GPS.
 
+- `-File tools\sample-softrf.nmea` plays the same flight as SoftRF would send it.
 - `-File <path>` plays another log of FLARM sentences, such as one recorded in flight.
 - `-Loop` repeats until you press Ctrl+C.
 - `-Port COM8` chooses the port yourself.
@@ -115,6 +122,7 @@ Loading this replaces whatever firmware is on the board, so back that up first i
 | `src/traffic.h` | Keeps the list of nearby aircraft |
 | `src/sim.h` | Simulated scenes, produced as FLARM sentences |
 | `src/port.h` | Listens on the RXD pin and finds the port speed |
+| `src/sender.h` | Recognises whether a FLARM or SoftRF is sending |
 | `src/settings.h` | The settings and their saved values |
 | `src/sound.h` | Alarm tones through the ES8311 audio chip |
 | `src/touch.h` | Detects swipes and taps on the touch controller (CST9217) |
@@ -135,7 +143,7 @@ Send these as text lines at 115200 baud:
 | `left`, `right` | Act as a swipe |
 | `tap <x> <y>` | Act as a tap |
 | `v` | Print the settings |
-| `n` | Print how many sentences arrived whole or damaged, and the speed found on RXD |
+| `n` | Print how many sentences arrived whole or damaged, the speed found on RXD and the device recognised |
 | `$...` | A FLARM sentence, used when the demo is off |
 | `t` | Print the true and the drawn position of the threat |
 | `s` | Send the current screen as raw big-endian RGB565, after a `# SHOT` line |
@@ -160,8 +168,26 @@ The display listens on the **RXD** pin (GPIO44) of the 8-pin header. The pins ar
 - **Power:** the board needs 5 V, on USB or on **VBUS**. Do not feed both at once, as they are the same connection. The glider's 12 V needs a converter and a fuse.
 - **Speed:** found automatically, from 4800 to 230400 baud, normally within 10 seconds. FLARM needs 19200 or faster to send nearby traffic (`PFLAA`).
 - **Sources:** data on RXD takes over from USB and switches the demo off for good. If FLARM then fails, you see that, and not made-up traffic. Data on RXD has no label at the top of the screen.
+- **"Data found, but no traffic":** the device sends sentences, but its traffic output is off.
 - **"Signal found, not readable":** something arrives, but not FLARM sentences. Check the converter and the FLARM port's settings.
 - Bearings are relative to your ground track, not your heading, so in a crosswind they differ by the drift angle.
+
+### Connecting a SoftRF T-Beam
+
+**Not yet tried with a real T-Beam.** Sentences in SoftRF's format were tested over USB only. Test on the bench first.
+
+Use a plain T-Beam (not the "Supreme") with [Moshe Braner's SoftRF](https://github.com/moshe-braner/SoftRF/blob/master/software/firmware/documentation/SoftRF_MB_user_guide.txt). Its port already uses 3.3 V, so no level converter is needed. Wire it with both boards switched off, and leave the display's TXD unconnected.
+
+| From | To |
+|---|---|
+| T-Beam **TX** | **RXD** |
+| T-Beam **GND** | **GND** |
+
+In SoftRF set the NMEA output to Serial, with GNSS and Traffic sentences on. Any speed from 19200 baud works; 38400 is SoftRF's default.
+
+SoftRF adds a callsign to an aircraft's ID in `PFLAA`, but not in `PFLAU`. The display uses only the ID, so SoftRF's `pflaa_cs` setting can stay on.
+
+To check the connection, open the settings: the Input tile should show "Input (auto)" and "SoftRF". A short press of the T-Beam's middle button then runs SoftRF's 9-second alarm demo, which should show a level 3 alarm straight ahead at 500 m.
 
 `pio run -e rxtest` builds a bench test that drives the RXD pin itself. Never load it with anything connected to RXD.
 
@@ -171,6 +197,9 @@ The display listens on the **RXD** pin (GPIO44) of the 8-pin header. The pins ar
 - When a turn starts or stops, bearings can be a few degrees out for about a second.
 - Alarm sounds have not been checked against cockpit noise.
 - Readability in direct sunlight has not been tested.
+
+- An aircraft in stealth mode has no lasting ID in SoftRF's data. With two or more of them nearby, their grey markers can jump for a second or two. Alarms are not affected.
+- One aircraft received by two systems, such as FLARM and ADS-B, is drawn twice if it uses a different ID in each.
 
 ## References
 

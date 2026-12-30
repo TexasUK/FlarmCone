@@ -13,6 +13,13 @@ class Port {
     Serial1.begin(SPEED[at], SERIAL_8N1, RX_PIN, -1);
     gpio_pullup_en((gpio_num_t)RX_PIN);    // an unconnected pin stays quiet
   }
+  // Where to start looking when the sender is known. All other speeds are still tried after it.
+  void prefer(uint32_t baud) {
+    if (locked) return;                    // already reading: nothing to look for
+    for (size_t i = 0; i < sizeof(SPEED) / sizeof(*SPEED); i++) if (SPEED[i] == baud) at = i;
+    Serial1.updateBaudRate(SPEED[at]);
+    burst = 0;
+  }
   // Calls take(char) for everything received. good = number of whole sentences understood so far.
   template <class F> void poll(const uint32_t &good, F take) {
     uint32_t now = millis();

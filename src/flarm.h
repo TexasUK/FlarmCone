@@ -30,6 +30,7 @@ class FlarmParser {
   Pflau alarm;
   Pflaa traffic;
   uint32_t good = 0, bad = 0;            // sentences received whole, and damaged ones thrown away
+  uint32_t softrf = 0;                   // sentences that only SoftRF sends, such as its PSRFH heartbeat
   bool hasTrack = false;                 // empty when too slow to have one
   float track = 0, speed = 0, altitude = 0;  // true ground track in degrees, knots, metres above sea level
 
@@ -48,6 +49,12 @@ class FlarmParser {
   size_t n = 0;
   bool on = false;
 
+  // SoftRF adds a callsign to the ID in PFLAA ("A8B031!FLR_A8B031") but not in PFLAU. Only the part
+  // before the ! is the ID, and it must be the same in both to recognise one aircraft.
+  template <size_t N> static void copyId(char (&to)[N], const char *from) {
+    strlcpy(to, from, min(N, strcspn(from, "!") + 1));
+  }
+
   Msg parse() {
     char *star = strchr(buf, '*');
     if (!star || strlen(star) != 3 || !isxdigit(star[1]) || !isxdigit(star[2])) { bad++; return NONE; }
@@ -64,6 +71,7 @@ class FlarmParser {
     for (char *p = buf; *p && k < 16; p++)
       if (*p == ',') { *p = 0; f[k++] = p + 1; }
 
+    if (!strncmp(f[0], "PSR", 3)) { softrf++; return NONE; }
     const bool gnss = f[0][0] == 'G' && strlen(f[0]) == 5;  // GP, or GN from multi-system receivers
     if (gnss && !strcmp(f[0] + 2, "RMC")) {
       if (k < 9 || f[2][0] != 'A') return NONE;  // no fix
@@ -85,7 +93,7 @@ class FlarmParser {
       a.north = atof(f[2]);
       a.east = atof(f[3]);
       a.vert = atof(f[4]);
-      strlcpy(a.id, f[6], sizeof(a.id));
+      copyId(a.id, f[6]);
       traffic = a;
       return GOT_PFLAA;
     }
@@ -101,7 +109,7 @@ class FlarmParser {
     r.vert = atof(f[8]);
     r.hasDist = *f[9];
     r.dist = fabsf(atof(f[9]));
-    if (k > 10) strlcpy(r.id, f[10], sizeof(r.id));
+    if (k > 10) copyId(r.id, f[10]);
     alarm = r;
     return GOT_PFLAU;
   }

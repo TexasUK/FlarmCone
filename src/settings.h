@@ -4,7 +4,7 @@
 #include <Preferences.h>
 
 struct Choice { const char *key, *label; int count, def; const char *names[4]; };
-enum { VOLUME, BRIGHTNESS, SPEED, ALTITUDE, HEIGHT, RANGE, DEMO, CHOICES };
+enum { VOLUME, BRIGHTNESS, SPEED, ALTITUDE, HEIGHT, RANGE, SOURCE, DEMO, CHOICES };
 
 static const Choice CHOICE[CHOICES] = {
     {"volume", "Alarm sound", 4, 2, {"Off", "Low", "Medium", "High"}},
@@ -13,6 +13,7 @@ static const Choice CHOICE[CHOICES] = {
     {"alt", "Altitude", 2, 0, {"ft", "m"}},
     {"height", "Target height", 2, 0, {"m", "ft"}},
     {"range", "Traffic range", 3, 1, {"2 km", "5 km", "10 km"}},
+    {"source", "Input", 3, 0, {"Auto", "FLARM", "SoftRF"}},
     {"demo", "Demo", 2, 0, {"On", "Off"}},
 };
 
@@ -33,6 +34,8 @@ class Settings {
   const char *name(int i) const { return CHOICE[i].names[v[i]]; }
   void demoOff() { v[DEMO] = 1; store.putUChar(CHOICE[DEMO].key, 1); }
   bool demo() const { return v[DEMO] == 0; }
+  // Usual port speed of the chosen device, to try first. FLARM and SoftRF can both be set to others.
+  uint32_t firstSpeed() const { return v[SOURCE] == 2 ? 38400 : 19200; }
   float speedPerKt() const { static const float F[] = {1, 1.852f, 1.15078f}; return F[v[SPEED]]; }
   float altPerM() const { return v[ALTITUDE] ? 1 : 3.28084f; }
   float rangeM() const { static const float F[] = {2000, 5000, 10000}; return F[v[RANGE]]; }
