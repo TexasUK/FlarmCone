@@ -652,7 +652,7 @@ static void readUsb() {
 #ifdef RX_SELFTEST
     else if (b[0] == 'b') testSpeed(atoi(b + 1));
 #endif
-    else if (!strcmp(b, "v")) printSettings();
+    else if (!strcmp(b, "v")) { printSettings(); touch.report(); }
     else if (!strcmp(b, "n")) Serial.printf("# sentences: %lu good, %lu damaged. RX: %lu good, %lu damaged, speed %lu, sender %s\n", (unsigned long)parser.good, (unsigned long)parser.bad,
                                                (unsigned long)portParser.good, (unsigned long)portParser.bad, (unsigned long)port.speed(),
                                                device.kind() ? CHOICE[SOURCE].names[device.kind()] : "not known");
@@ -699,7 +699,7 @@ void setup() {
   setBrightness(settings.brightness());
   Wire.begin(15, 14, 400000);
   Wire.setTimeOut(10);
-  Serial.println(touch.begin() ? "# touch ready" : "# no touch controller: touch is off");
+  Serial.println(touch.begin() ? "# touch ready" : "# touch controller not found yet, still looking");
   Serial.println(sound.begin(settings.v[VOLUME]) ? "# sound ready" : "# no audio chip: sound is off");
   printSettings();
   port.begin();

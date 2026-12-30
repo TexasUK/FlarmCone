@@ -142,7 +142,7 @@ Send these as text lines at 115200 baud:
 | `g <scene> <seconds>` | Jump to a moment in a scene, e.g. `g 2 20` |
 | `left`, `right` | Act as a swipe |
 | `tap <x> <y>` | Act as a tap |
-| `v` | Print the settings |
+| `v` | Print the settings and the state of the touch controller |
 | `n` | Print how many sentences arrived whole or damaged, the speed found on RXD and the device recognised |
 | `$...` | A FLARM sentence, used when the demo is off |
 | `t` | Print the true and the drawn position of the threat |
