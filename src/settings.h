@@ -20,13 +20,16 @@ static const Choice CHOICE[CHOICES] = {
 class Settings {
  public:
   int v[CHOICES];
+  bool qfe = false;           // compass screen: height above take-off, not altitude. Tapped there, so not a tile
   void load() {
     bool open = store.begin("flarmcone", false);
     for (int i = 0; i < CHOICES; i++) {
       v[i] = open ? store.getUChar(CHOICE[i].key, CHOICE[i].def) : CHOICE[i].def;
       if (v[i] >= CHOICE[i].count) v[i] = CHOICE[i].def;
     }
+    qfe = open && store.getBool("qfe", false);
   }
+  void toggleQfe() { qfe = !qfe; store.putBool("qfe", qfe); }
   bool next(int i) {  // returns false if it could not be saved
     v[i] = (v[i] + 1) % CHOICE[i].count;
     return store.putUChar(CHOICE[i].key, v[i]) == 1;

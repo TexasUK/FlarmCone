@@ -4,6 +4,7 @@
 #include <lvgl.h>
 #include "cone.h"
 #include "flarm.h"
+#include "ground.h"
 #include "panel.h"
 #include "port.h"
 #include "sender.h"
@@ -41,6 +42,7 @@ static float speedKt = 0, altM = 0, shownKt = 0, shownAlt = 0;
 static uint32_t speedAt = 0, altAt = 0, coneUntil = 0, alarmUntil = 0;
 static Port port;
 static FlarmParser portParser;                    // its own, so noise on the pin cannot spoil USB data
+static Ground ground;                            // ground level at the take-off point
 static Sender device;                            // what is sending the live data
 static uint32_t portAt = 0;                       // last sentence received on the data port
 static uint32_t usbAt = 0;                        // last sentence received over USB
@@ -265,11 +267,16 @@ static void drawCompass() {
   else strcpy(s, "TRK ---");
   text(s, 308, &lv_font_montserrat_28, 0xffffff);
 
-  if (fresh(altAt)) snprintf(s, sizeof(s), "%d", (int)lroundf(shownAlt * settings.altPerM() / 10) * 10);
+  // Two heights that must not be confused, so they differ in colour as well as in label.
+  const bool qfe = settings.qfe, known = !qfe || ground.ok();
+  const uint32_t heightCol = qfe ? 0x7fe3a1 : 0xffffff;
+  const float h = qfe ? ground.above(shownAlt) : shownAlt;
+  if (fresh(altAt) && known) snprintf(s, sizeof(s), "%d", (int)lroundf(h * settings.altPerM() / 10) * 10);
   else strcpy(s, "---");
-  text(s, 366, &lv_font_montserrat_48, 0xffffff);
-  snprintf(s, sizeof(s), "GPS ALTITUDE  %s", settings.name(ALTITUDE));
-  text(s, 408, &lv_font_montserrat_20, 0xb9c4c8);
+  text(s, 366, &lv_font_montserrat_48, heightCol);
+  if (known) snprintf(s, sizeof(s), qfe ? "HEIGHT QFE  %s" : "GPS ALTITUDE  %s", settings.name(ALTITUDE));
+  else strcpy(s, "QFE NOT SET");
+  text(s, 408, &lv_font_montserrat_20, qfe ? heightCol : 0xb9c4c8);
 }
 // The device recognised, or else the one chosen in the settings, or else FLARM.
 static const char *deviceName() {
@@ -307,6 +314,7 @@ static void drawSettings(uint32_t now) {
   if (saveFailed) text("Could not save", 422, &lv_font_montserrat_20, LEVEL[2]);
   else text("Swipe to close", 422, &lv_font_montserrat_20, 0xb9c4c8);
 }
+static void startDemo() { sim.begin(); ground.set(sim.altitude(0) - 300); }  // as if launched to 300 m
 // Drops the old data at once, so nothing simulated is left on screen without the SIM label, or the other way round.
 static void switchDemo() {
   haveFix = false;
@@ -314,12 +322,17 @@ static void switchDemo() {
   usbAt = 0;
   device = Sender();
   traffic = Traffic();
-  if (settings.demo()) { sim.begin(); return; }
+  ground = Ground();
+  if (settings.demo()) { startDemo(); return; }
   page = CONE;                                     // straight to what is left to show
 }
 static void onGesture(Gesture g, int x, int y, uint32_t now) {
   if ((int32_t)(now - alarmUntil) < 0) return;    // ignored during an alarm and just after it
   if (g == TAP) {
+    if (screen == COMPASS && y >= 336 && x >= 113 && x <= 353) {  // the height and its label
+      settings.toggleQfe();
+      Serial.printf("# height %s\n", settings.qfe ? "QFE" : "altitude");
+    }
     if (screen != SETTINGS) return;
     settingsAt = now;
     for (int i = 0; i < CHOICES; i++) {
@@ -360,7 +373,7 @@ static void prepareFrame(uint32_t now) {
   if (!isFault) hadData = true;
   flash = now % 700 < 420;
   if (shownMode != CLEAR || !fix.gps) coneUntil = now + ALARM_HOLD_MS;
-  if (page == SETTINGS && (alarm || (isFault && before == CLEAR) || now - settingsAt > SETTINGS_IDLE_MS)) page = pageBefore;
+  if (page == SETTINGS && (alarm || (isFault && before == CLEAR) || (int32_t)(now - settingsAt) > (int32_t)SETTINGS_IDLE_MS)) page = pageBefore;
   screen = page == SETTINGS ? SETTINGS : page == COMPASS && (int32_t)(now - coneUntil) >= 0 ? COMPASS : CONE;
   sim.hold = screen == SETTINGS;
 }
@@ -575,7 +588,12 @@ static void telemetry() {
 static void printSettings() {
   Serial.printf("# up %lu s, settings:", (unsigned long)millis() / 1000);
   for (int i = 0; i < CHOICES; i++) Serial.printf(" %s=%s", CHOICE[i].key, settings.name(i));
-  Serial.println();
+  Serial.printf(" height=%s\n", settings.qfe ? "QFE" : "altitude");
+  if (ground.ok()) Serial.printf("# ground level %.0f m\n", altM - ground.above(altM));
+  else Serial.println("# ground level not known");
+  bool gps = false;                                // the GPS version of the board has an LC76G here
+  for (int a : {0x50, 0x54, 0x58}) { Wire.beginTransmission(a); gps |= Wire.endTransmission() == 0; }
+  Serial.printf("# GPS module on the board: %s\n", gps ? "found" : "no answer");
 }
 // One character of FLARM data, from any source.
 static void take(FlarmParser &p, char c) {
@@ -590,7 +608,11 @@ static void take(FlarmParser &p, char c) {
       speedAt = millis();
       if (p.hasTrack) traffic.track.report(p.track);
       break;
-    case GOT_ALT: altM = p.altitude; altAt = millis(); break;
+    case GOT_ALT:
+      altM = p.altitude;
+      altAt = millis();
+      if (!settings.demo()) ground.report(altM, haveFix && altAt - fixAt < DATA_TIMEOUT_MS && fix.gps == 1, fresh(speedAt) ? speedKt : 99, altAt);
+      break;
     case NONE: break;
   }
 }
@@ -707,7 +729,8 @@ void setup() {
   printSettings();
   port.begin();
   port.prefer(settings.firstSpeed());
-  sim.begin();
+  startDemo();
+  if (!settings.demo()) ground = Ground();
   Serial.println("# ready");
 }
 

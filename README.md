@@ -3,7 +3,7 @@
 A round glider instrument that shows where to look when FLARM raises an alarm. It reads a FLARM or a [SoftRF](https://github.com/moshe-braner/SoftRF) device, such as a LilyGo T-Beam, and works out which one is connected. It runs on the [[Waveshare ESP32-S3-Touch-AMOLED-1.75](https://thepihut.com/products/esp32-s3-1-75-amoled-round-touch-display-dev-board-466x466?srsltid=AY6E9624M0IZ4i0MiGLW5bCnG6CHLdVBzYa4zRQyfJSATQu0O1bKdLc4) (466 × 466 pixels) and is drawn with LVGL.
 
 > **Test firmware. Do not use in flight.**
-> It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It can also listen on its RXD pin, but it has not been connected to a real FLARM or SoftRF device. It is not certified and does not replace an approved FLARM display or a proper lookout.
+> It plays simulated traffic, with "SIM" on screen, or data sent from a computer, with "USB" on screen. It can also listen on its RXD pin. That has been tried on the bench with a SoftRF T-Beam, but not with a real FLARM, and not in flight. It is not certified and does not replace an approved FLARM display or a proper lookout.
 
 ![Screens captured from the device](screens/demo-all-scenes.png)
 
@@ -25,14 +25,18 @@ You look along the axis of a cone, with your direction of flight over the ground
 ![Compass views captured from the device](screens/compass.png)
 
 - **Small tape:** at the bottom of the cone screen when there is no alarm.
-- **Compass screen:** swipe left from the cone. It shows ground speed above a large tape, with your track and GPS altitude below.
+- **Compass screen:** swipe left from the cone. It shows ground speed above a large tape, with your track and height below. Tap the height to change between two:
+  - **GPS altitude** (white): above mean sea level, close to an altimeter set to QNH.
+  - **Height QFE** (green): above the take-off point. See below.
 - **An alarm or fault always switches to the cone.** The compass comes back five seconds after it clears. Touch is ignored during an alarm and for five seconds after it.
 
 These come from GPS, so they are not what your panel instruments show:
 
 - **TRK** is your true track over the ground, not a magnetic heading. It is hidden below 8 knots, where it is mostly noise.
 - **Ground speed** is not airspeed. Never use it to judge your margin above the stall.
-- **GPS altitude** will not match an altimeter.
+- **GPS altitude and height** will not match an altimeter exactly.
+
+**How QFE is set:** by itself, while the glider stands still on the ground with a GPS fix. The display averages the altitude over 20 seconds and repeats this until you move off. It is not a pressure setting. Until it is known the screen shows "QFE NOT SET", also after a restart in flight. Once you have flown, zero stays at the take-off point, even if you land somewhere else. Restart the display on the ground to set it again.
 
 ## Settings
 
@@ -174,7 +178,7 @@ The display listens on the **RXD** pin (GPIO44) of the 8-pin header. The pins ar
 
 ### Connecting a SoftRF T-Beam
 
-**Not yet tried with a real T-Beam.** Sentences in SoftRF's format were tested over USB only. Test on the bench first.
+**Works on the bench** with a T-Beam running SoftRF MB215. Not yet tried in flight.
 
 Use a plain T-Beam (not the "Supreme") with [Moshe Braner's SoftRF](https://github.com/moshe-braner/SoftRF/blob/master/software/firmware/documentation/SoftRF_MB_user_guide.txt). Its port already uses 3.3 V, so no level converter is needed. Wire it with both boards switched off, and leave the display's TXD unconnected.
 
