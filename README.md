@@ -36,7 +36,7 @@ These come from GPS, so they are not what your panel instruments show:
 - **Ground speed** is not airspeed. Never use it to judge your margin above the stall.
 - **GPS altitude and height** will not match an altimeter exactly.
 
-**How QFE is set:** by itself, while the glider stands still on the ground with a GPS fix. The display averages the altitude over 20 seconds and repeats this until you move off. It is not a pressure setting. Until it is known the screen shows "QFE NOT SET", also after a restart in flight. Once you have flown, zero stays at the take-off point, even if you land somewhere else. Restart the display on the ground to set it again.
+**How QFE is set:** by itself, while the glider stands still on the ground with a GPS fix. The display averages the altitude over 20 seconds and repeats this until you move off. It is not a pressure setting. Meanwhile the screen counts down "QFE SETTING". The countdown starts again when the GPS height or speed jumps, which is common indoors. "QFE NOT SET" means that it is not being set: there is no fix, or you are in flight. Once you have flown, zero stays at the take-off point, even if you land somewhere else. Restart the display on the ground to set it again.
 
 ## Settings
 

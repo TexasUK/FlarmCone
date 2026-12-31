@@ -13,6 +13,8 @@ class Ground {
     flying = !onGround && kt > 20 ? flying + 1 : 0;
     if (known && flying >= 10) flown = true;   // ten reports in a row, not one bad sentence
     if (flown) return;
+    waiting = onGround && kt <= 20;
+    heardAt = now;
     if (!onGround || kt > 3) { n = 0; return; }
     if (n && (fabsf(alt - sum / n) > 6 || now - last > 5000)) n = 0;  // still settling, or data was missing
     if (!n) { since = now; sum = 0; }
@@ -26,11 +28,17 @@ class Ground {
   }
   void set(float alt) { level = alt; known = true; n = 0; }  // for the demo
   bool ok() const { return known; }
+  // Seconds of steady readings still needed. Back to the full time when a reading jumps. -1: not being set.
+  int left(uint32_t now) const {
+    if (known || !waiting || now - heardAt > 5000) return -1;
+    const uint32_t done = n ? now - since : 0;
+    return done + 1000 > SETTLE_MS ? 1 : (SETTLE_MS - done + 999) / 1000;
+  }
   float above(float alt) const { return alt - level; }
 
  private:
   float level = 0, sum = 0;
   int n = 0, flying = 0;
-  uint32_t since = 0, last = 0;
-  bool known = false, flown = false;
+  uint32_t since = 0, last = 0, heardAt = 0;
+  bool known = false, flown = false, waiting = false;
 };

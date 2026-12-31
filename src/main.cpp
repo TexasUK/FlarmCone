@@ -275,6 +275,7 @@ static void drawCompass() {
   else strcpy(s, "---");
   text(s, 366, &lv_font_montserrat_48, heightCol);
   if (known) snprintf(s, sizeof(s), qfe ? "HEIGHT QFE  %s" : "GPS ALTITUDE  %s", settings.name(ALTITUDE));
+  else if (ground.left(millis()) > 0) snprintf(s, sizeof(s), "QFE SETTING  %d s", ground.left(millis()));
   else strcpy(s, "QFE NOT SET");
   text(s, 408, &lv_font_montserrat_20, qfe ? heightCol : 0xb9c4c8);
 }
@@ -590,7 +591,7 @@ static void printSettings() {
   for (int i = 0; i < CHOICES; i++) Serial.printf(" %s=%s", CHOICE[i].key, settings.name(i));
   Serial.printf(" height=%s\n", settings.qfe ? "QFE" : "altitude");
   if (ground.ok()) Serial.printf("# ground level %.0f m\n", altM - ground.above(altM));
-  else Serial.println("# ground level not known");
+  else Serial.printf("# ground level not known, %d s left\n", ground.left(millis()));
   bool gps = false;                                // the GPS version of the board has an LC76G here
   for (int a : {0x50, 0x54, 0x58}) { Wire.beginTransmission(a); gps |= Wire.endTransmission() == 0; }
   Serial.printf("# GPS module on the board: %s\n", gps ? "found" : "no answer");
