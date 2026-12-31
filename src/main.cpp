@@ -205,6 +205,8 @@ static void drawNearby(float b, float d, float v) {
 }
 
 static void setBrightness(uint8_t v);
+static uint32_t boostAt = 0;
+static const uint32_t BOOST_MS = 5 * 60 * 1000;  // how long the panel can safely stay in this mode is not published
 
 // ---------- the screen ----------
 enum Mode { LOST, NO_GPS, CLEAR, MESSAGE, AHEAD, OUTSIDE, PASSING };
@@ -515,7 +517,11 @@ static void sender(void *) {
   Band b;
   for (;;) {
     xQueueReceive(bands, &b, portMAX_DELAY);
-    if (!b.px) { panel::brightness(b.brightness); continue; }
+    if (!b.px) {
+      panel::brightness(b.brightness);
+      panel::sunlight(b.a.x1, b.a.x2);
+      continue;
+    }
     uint32_t t = micros();
     panel::push(b.a.x1, b.a.y1, lv_area_get_width(&b.a), lv_area_get_height(&b.a), b.px);
     sendUs += micros() - t;
@@ -532,6 +538,9 @@ static void flush(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *px) {
 }
 static void setBrightness(uint8_t v) {  // goes through the sender, as only one core may talk to the panel
   Band b = {nullptr, {}, nullptr, v};
+  b.a.x1 = settings.sun();
+  b.a.x2 = settings.boost();
+  boostAt = millis();
   xQueueSend(bands, &b, portMAX_DELAY);
 }
 static void rounder(lv_disp_drv_t *, lv_area_t *a) {  // the panel needs even start, odd end
@@ -620,8 +629,10 @@ static void take(FlarmParser &p, char c) {
 static void receive(char c) { take(parser, c); }
 // The data port always wins. The demo is switched off for good, not paused: if FLARM then fails,
 // the display must show that and not go back to made-up traffic.
+static uint32_t rawUntil = 0;                     // USB command "r": copy the data port to USB until then
 static void readPort() {
   port.poll(portParser.good, [](char c) {
+    if ((int32_t)(rawUntil - millis()) > 0) Serial.write(c);
     if (c == '\n' || c == '\r') {
       FlarmParser trial = portParser;             // is this a whole sentence?
       trial.feed(c);
@@ -682,6 +693,7 @@ static void readUsb() {
     else if (!strcmp(b, "n")) Serial.printf("# sentences: %lu good, %lu damaged. RX: %lu good, %lu damaged, speed %lu, sender %s\n", (unsigned long)parser.good, (unsigned long)parser.bad,
                                                (unsigned long)portParser.good, (unsigned long)portParser.bad, (unsigned long)port.speed(),
                                                device.kind() ? CHOICE[SOURCE].names[device.kind()] : "not known");
+    else if (!strcmp(b, "r")) rawUntil = millis() + 12000;
     else if (!strcmp(b, "left")) onGesture(SWIPE_LEFT, 0, 0, millis());
     else if (!strcmp(b, "right")) onGesture(SWIPE_RIGHT, 0, 0, millis());
     else if (sscanf(b, "tap %d %d", &tx, &ty) == 2) onGesture(TAP, tx, ty, millis());
@@ -742,6 +754,11 @@ void loop() {
 
   bool down = digitalRead(BOOT_BTN) == LOW;
   if (down && !wasDown && now - pressedAt > 250) { pressedAt = now; if (settings.demo()) sim.next(); }
+  if (settings.boost() && (int32_t)(now - boostAt) > (int32_t)BOOST_MS) {
+    settings.endBoost();
+    setBrightness(settings.brightness());
+    Serial.printf("# boost ended: %s\n", settings.name(BRIGHTNESS));
+  }
   wasDown = down;
 
   readPort();

@@ -27,6 +27,12 @@ static void cmd(uint8_t c, const uint8_t *data = nullptr, size_t n = 0) {
 static void cmd1(uint8_t c, uint8_t v) { cmd(c, &v, 1); }
 
 static void brightness(uint8_t v) { cmd1(0x51, v); }
+// sun: raises contrast for bright surroundings. boost: high brightness mode, which has its own level.
+static void sunlight(bool sun, bool boost) {
+  cmd1(0x58, sun ? 0x06 : 0x00);   // enable, level high
+  cmd1(0x63, boost ? 0xFF : 0x00);
+  cmd1(0x66, boost ? 0x02 : 0x00);
+}
 
 static bool begin() {
   pinMode(CS, OUTPUT);

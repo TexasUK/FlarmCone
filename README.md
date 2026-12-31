@@ -47,13 +47,19 @@ Swipe right from the cone, or left from the compass. Tap a tile to change it. Ch
 | Setting | Choices (default in bold) |
 |---|---|
 | Alarm sound | Off, Low, **Medium**, High |
-| Brightness | Low, Medium, High, **Max** |
+| Brightness | Low, Medium, High, **Max**, Sun, Boost, Both. See below |
 | Speed | **kt**, km/h, mph |
 | Altitude (compass screen) | **ft**, m |
 | Target height (above or below you) | **m**, ft |
 | Traffic range (grey aircraft only) | 2 km, **5 km**, 10 km |
 | Input | **Auto**, FLARM, SoftRF |
 | Demo | **On**, Off |
+
+**For bright sunlight** there are three more levels after Max. They look brighter indoors but have not been compared outdoors yet.
+
+- **Sun:** the panel's sunlight enhancement, at full brightness.
+- **Boost:** the panel's high brightness mode. Its safe limit is not published, so it goes back to Max after five minutes, and at start-up.
+- **Both:** the two together. It goes back to Sun in the same way.
 
 With the demo off the display waits for data on RXD or USB and shows "No FLARM data" until some arrives, also after a restart. Swipe to get back to the settings.
 
@@ -148,6 +154,7 @@ Send these as text lines at 115200 baud:
 | `tap <x> <y>` | Act as a tap |
 | `v` | Print the settings and the state of the touch controller |
 | `n` | Print how many sentences arrived whole or damaged, the speed found on RXD and the device recognised |
+| `r` | Copy what arrives on RXD to USB for 12 seconds. This includes your position |
 | `$...` | A FLARM sentence, used when the demo is off |
 | `t` | Print the true and the drawn position of the threat |
 | `s` | Send the current screen as raw big-endian RGB565, after a `# SHOT` line |
