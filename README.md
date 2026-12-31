@@ -36,7 +36,9 @@ These come from GPS, so they are not what your panel instruments show:
 - **Ground speed** is not airspeed. Never use it to judge your margin above the stall.
 - **GPS altitude and height** will not match an altimeter exactly.
 
-**How QFE is set:** by itself, while the glider stands still on the ground with a GPS fix. The display averages the altitude over 20 seconds and repeats this until you move off. It is not a pressure setting. Meanwhile the screen counts down "QFE SETTING". The countdown starts again when the GPS height or speed jumps, which is common indoors. "QFE NOT SET" means that it is not being set: there is no fix, or you are in flight. Once you have flown, zero stays at the take-off point, even if you land somewhere else. Restart the display on the ground to set it again.
+**How QFE is set:** by itself, while the glider stands still on the ground with a GPS fix. The display averages the altitude over 20 seconds and repeats this until you move off. Meanwhile the screen counts down "QFE SETTING". The countdown starts again when the GPS height or speed jumps, which is common indoors. "QFE NOT SET" means that it is not being set: there is no fix, or you are in flight. Once you have flown, zero stays at the take-off point, even if you land somewhere else. Restart the display on the ground to set it again.
+
+**Pressure or GPS:** if the connected device sends pressure altitude (`PGRMZ`), QFE is taken from that, as it is much steadier. If not, or if it stops, GPS altitude is used. The label shows which: "QFE PRESSURE" or "QFE GPS". The height can jump a little when it changes from one to the other. A FLARM normally sends it. A T-Beam needs a BMP280 sensor. **Not yet tried with a real sensor.**
 
 ## Settings
 
@@ -194,7 +196,7 @@ Use a plain T-Beam (not the "Supreme") with [Moshe Braner's SoftRF](https://gith
 | T-Beam **TX** | **RXD** |
 | T-Beam **GND** | **GND** |
 
-In SoftRF set the NMEA output to Serial, with GNSS and Traffic sentences on. Any speed from 19200 baud works; 38400 is SoftRF's default.
+In SoftRF set the NMEA output to Serial, with GNSS and Traffic sentences on, and Sensors too if it has a BMP280 (3.3V, GND, SDA to pin 21, SCL to pin 22). Any speed from 19200 baud works; 38400 is SoftRF's default.
 
 SoftRF adds a callsign to an aircraft's ID in `PFLAA`, but not in `PFLAU`. The display uses only the ID, so SoftRF's `pflaa_cs` setting can stay on.
 

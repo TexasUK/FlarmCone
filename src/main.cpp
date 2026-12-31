@@ -42,7 +42,10 @@ static float speedKt = 0, altM = 0, shownKt = 0, shownAlt = 0;
 static uint32_t speedAt = 0, altAt = 0, coneUntil = 0, alarmUntil = 0;
 static Port port;
 static FlarmParser portParser;                    // its own, so noise on the pin cannot spoil USB data
-static Ground ground;                            // ground level at the take-off point
+static Ground ground;                            // ground level at the take-off point, in GPS altitude
+static Ground groundP;                           // the same in pressure altitude, if the device has a sensor
+static float pressM = 0, shownPress = 0;
+static uint32_t pressAt = 0;
 static Sender device;                            // what is sending the live data
 static uint32_t portAt = 0;                       // last sentence received on the data port
 static uint32_t usbAt = 0;                        // last sentence received over USB
@@ -270,14 +273,16 @@ static void drawCompass() {
   text(s, 308, &lv_font_montserrat_28, 0xffffff);
 
   // Two heights that must not be confused, so they differ in colour as well as in label.
-  const bool qfe = settings.qfe, known = !qfe || ground.ok();
+  // QFE is taken from pressure, which is steadier, and from GPS when there is none. The label says which.
+  const bool qfe = settings.qfe, byPressure = qfe && fresh(pressAt) && groundP.ok(), known = !qfe || byPressure || ground.ok();
   const uint32_t heightCol = qfe ? 0x7fe3a1 : 0xffffff;
-  const float h = qfe ? ground.above(shownAlt) : shownAlt;
-  if (fresh(altAt) && known) snprintf(s, sizeof(s), "%d", (int)lroundf(h * settings.altPerM() / 10) * 10);
+  const float h = byPressure ? groundP.above(shownPress) : qfe ? ground.above(shownAlt) : shownAlt;
+  const int left = (fresh(pressAt) ? groundP : ground).left(millis());
+  if ((byPressure || fresh(altAt)) && known) snprintf(s, sizeof(s), "%d", (int)lroundf(h * settings.altPerM() / 10) * 10);
   else strcpy(s, "---");
   text(s, 366, &lv_font_montserrat_48, heightCol);
-  if (known) snprintf(s, sizeof(s), qfe ? "HEIGHT QFE  %s" : "GPS ALTITUDE  %s", settings.name(ALTITUDE));
-  else if (ground.left(millis()) > 0) snprintf(s, sizeof(s), "QFE SETTING  %d s", ground.left(millis()));
+  if (known) snprintf(s, sizeof(s), byPressure ? "QFE PRESSURE  %s" : qfe ? "QFE GPS  %s" : "GPS ALTITUDE  %s", settings.name(ALTITUDE));
+  else if (left > 0) snprintf(s, sizeof(s), "QFE SETTING  %d s", left);
   else strcpy(s, "QFE NOT SET");
   text(s, 408, &lv_font_montserrat_20, qfe ? heightCol : 0xb9c4c8);
 }
@@ -321,11 +326,11 @@ static void startDemo() { sim.begin(); ground.set(sim.altitude(0) - 300); }  // 
 // Drops the old data at once, so nothing simulated is left on screen without the SIM label, or the other way round.
 static void switchDemo() {
   haveFix = false;
-  speedAt = altAt = 0;
+  speedAt = altAt = pressAt = 0;
   usbAt = 0;
   device = Sender();
   traffic = Traffic();
-  ground = Ground();
+  ground = groundP = Ground();
   if (settings.demo()) { startDemo(); return; }
   page = CONE;                                     // straight to what is left to show
 }
@@ -502,6 +507,9 @@ static void smooth() {
   ease(shownKt, speedKt, slow, !had);
   ease(shownAlt, altM, slow, !had || fabsf(altM - shownAlt) > 100);
   had = fresh(speedAt) && fresh(altAt);
+  static bool hadP = false;
+  ease(shownPress, pressM, slow, !hadP || fabsf(pressM - shownPress) > 100);
+  hadP = fresh(pressAt);
   target.step(k);
   updateShown();
   inCone = fabsf(sb) <= (inCone ? CONE_DEG + 4 : CONE_DEG);
@@ -601,10 +609,14 @@ static void printSettings() {
   Serial.printf(" height=%s\n", settings.qfe ? "QFE" : "altitude");
   if (ground.ok()) Serial.printf("# ground level %.0f m\n", altM - ground.above(altM));
   else Serial.printf("# ground level not known, %d s left\n", ground.left(millis()));
+  if (!fresh(pressAt)) Serial.println("# no pressure altitude");
+  else if (groundP.ok()) Serial.printf("# pressure altitude %.0f m, ground level %.0f m\n", pressM, pressM - groundP.above(pressM));
+  else Serial.printf("# pressure altitude %.0f m, ground level not known, %d s left\n", pressM, groundP.left(millis()));
   bool gps = false;                                // the GPS version of the board has an LC76G here
   for (int a : {0x50, 0x54, 0x58}) { Wire.beginTransmission(a); gps |= Wire.endTransmission() == 0; }
   Serial.printf("# GPS module on the board: %s\n", gps ? "found" : "no answer");
 }
+static bool onGround() { return haveFix && millis() - fixAt < DATA_TIMEOUT_MS && fix.gps == 1; }
 // One character of FLARM data, from any source.
 static void take(FlarmParser &p, char c) {
   const uint32_t good = p.good, softrf = p.softrf;
@@ -621,7 +633,12 @@ static void take(FlarmParser &p, char c) {
     case GOT_ALT:
       altM = p.altitude;
       altAt = millis();
-      if (!settings.demo()) ground.report(altM, haveFix && altAt - fixAt < DATA_TIMEOUT_MS && fix.gps == 1, fresh(speedAt) ? speedKt : 99, altAt);
+      if (!settings.demo()) ground.report(altM, onGround(), fresh(speedAt) ? speedKt : 99, altAt);
+      break;
+    case GOT_PRESSURE:
+      pressM = p.pressure;
+      pressAt = millis();
+      if (!settings.demo()) groundP.report(pressM, onGround(), fresh(speedAt) ? speedKt : 99, pressAt);
       break;
     case NONE: break;
   }

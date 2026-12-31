@@ -1,4 +1,5 @@
-// Height above the take-off point, like an altimeter set to QFE. GPS altitude is above sea level, so the
+// Height above the take-off point, like an altimeter set to QFE. Used once for pressure altitude and once for
+// GPS altitude: they have different zero points and must never be mixed. Neither is measured from the ground, so the
 // ground level is measured while standing still: the average of the last full 20 seconds before moving off.
 #pragma once
 #include <Arduino.h>
@@ -6,7 +7,7 @@
 class Ground {
  public:
   static const uint32_t SETTLE_MS = 20000;
-  // Call for each GPS altitude in metres. onGround: the sender says it has a fix and is not flying.
+  // Call for each altitude in metres. onGround: the sender says it has a fix and is not flying.
   // It is never guessed in the air, so a restart in flight leaves it unknown. After a flight it stays as it was
   // until a restart: SoftRF can report "landed" while hovering in wave, and that must not become the new zero.
   void report(float alt, bool onGround, float kt, uint32_t now) {

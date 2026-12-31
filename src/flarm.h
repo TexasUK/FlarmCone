@@ -1,5 +1,5 @@
 // FLARM parser for PFLAU (alarms), PFLAA (nearby aircraft), GPRMC (own track and ground
-// speed) and GPGGA (GPS altitude), following FTD-012. Receive only: never sends anything to FLARM.
+// speed), GPGGA (GPS altitude) and PGRMZ (pressure altitude), following FTD-012. Receive only: never sends anything to FLARM.
 #pragma once
 #include <Arduino.h>
 
@@ -23,7 +23,7 @@ struct Pflaa {
   char id[12] = "";
 };
 
-enum Msg { NONE, GOT_PFLAU, GOT_PFLAA, GOT_GPRMC, GOT_ALT };
+enum Msg { NONE, GOT_PFLAU, GOT_PFLAA, GOT_GPRMC, GOT_ALT, GOT_PRESSURE };
 
 class FlarmParser {
  public:
@@ -33,6 +33,7 @@ class FlarmParser {
   uint32_t softrf = 0;                   // sentences that only SoftRF sends, such as its PSRFH heartbeat
   bool hasTrack = false;                 // empty when too slow to have one
   float track = 0, speed = 0, altitude = 0;  // true ground track in degrees, knots, metres above sea level
+  float pressure = 0;                    // pressure altitude in metres: always at 1013.25 hPa, so not QNH
 
   // Feed one character. Returns which of the fields above a valid sentence has just updated.
   Msg feed(char c) {
@@ -84,6 +85,13 @@ class FlarmParser {
       if (k < 10 || f[6][0] == '0' || !*f[6] || !*f[9]) return NONE;
       altitude = atof(f[9]);
       return GOT_ALT;
+    }
+    if (!strcmp(f[0], "PGRMZ")) {                   // only sent when the device has a pressure sensor
+      if (k < 3 || !*f[1] || (f[2][0] | 32) != 'f') return NONE;  // always feet; SoftRF writes a small f
+      const float ft = atof(f[1]);
+      if (ft < -1500 || ft > 60000) return NONE;
+      pressure = ft * 0.3048f;
+      return GOT_PRESSURE;
     }
     if (!strcmp(f[0], "PFLAA")) {
       if (k < 7) return NONE;
