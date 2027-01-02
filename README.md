@@ -38,7 +38,7 @@ These come from GPS, so they are not what your panel instruments show:
 
 **How QFE is set:** by itself, while the glider stands still on the ground with a GPS fix. The display averages the altitude over 20 seconds and repeats this until you move off. Meanwhile the screen counts down "QFE SETTING". The countdown starts again when the GPS height or speed jumps, which is common indoors. "QFE NOT SET" means that it is not being set: there is no fix, or you are in flight. Once you have flown, zero stays at the take-off point, even if you land somewhere else. Restart the display on the ground to set it again.
 
-**Pressure or GPS:** if the connected device sends pressure altitude (`PGRMZ`), QFE is taken from that, as it is much steadier. If not, or if it stops, GPS altitude is used. The label shows which: "QFE PRESSURE" or "QFE GPS". The height can jump a little when it changes from one to the other. A FLARM normally sends it. A T-Beam needs a BMP280 sensor. **Not yet tried with a real sensor.**
+**Pressure or GPS:** if the connected device sends pressure altitude (`PGRMZ`), QFE is taken from that, as it is much steadier. If not, or if it stops, GPS altitude is used. The label shows which: "QFE PRESSURE" or "QFE GPS". The height can jump a little when it changes from one to the other. A FLARM normally sends it. A T-Beam needs a BMP280 sensor; this has been tried on the ground and works. **Not yet tried with a FLARM, or in flight.**
 
 ## Settings
 
